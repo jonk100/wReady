@@ -69,7 +69,7 @@
 [ ] - character stats on the website: count names exactly ("john" also counts Glyn Johns, "george" also counts George Martin)
 [ ] - script editor: remove the browser version (/write) once the desktop app has proved itself
 [x] - script editor: install the desktop app on the laptop (scripts/install-script-editor --to laptop)
-[ ] - scene "A Cold, Hard Place" (Twickenham, in the HerMajestysDispleasure repo only): Jon to choose whether it stays out
+[ ] - "A Cold, Hard Place" stays out for now (Jon, 2026-12-29), kept in cut-scenes/: maybe find a home for Ringo's "We used to laugh" and John's "playing the corpse for the cameras"
 [ ] - scene pages: lines with *italics* show their a-/d- codes
 [ ] - implement beat timeline visualization
 [ ] - add character relationship diagrams

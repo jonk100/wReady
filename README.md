@@ -87,6 +87,7 @@ writty/
 │   ├── beat-breakdown-guide.md
 │   ├── plot-breakdown-gpt.md
 │   └── plots.md
+├── cut-scenes/                 # Scenes that were taken out of a script, kept in full
 ├── public/
 │   └── fonts/                  # Atkinson Hyperlegible (regular + bold)
 ├── script-editor/              # wReady Script, the desktop and Android app (Rust)
