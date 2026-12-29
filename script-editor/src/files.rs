@@ -1,0 +1,517 @@
+//! Reads and changes the scene files on disk.
+//!
+//! A scene's file name is only a name: other files point to it, so it never changes. The
+//! order of the script is in each file's `sceneNumber`, and its place in the series in
+//! `episode`.
+
+use std::fs;
+use std::io::{self, ErrorKind, Write};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+
+use anyhow::{Context, Result};
+
+use crate::blocks::{field, heading_facts, quoted, set_field, split_file, sync_heading};
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct SceneFile {
+    /// `project/episode-1/s1-name`: its path without the ending.
+    pub id: String,
+    pub title: String,
+    pub number: u32,
+    /// `episode-1`
+    pub episode: String,
+    pub raw: String,
+}
+
+/// The order of a series: each scene's id with its episode.
+pub type Order = Vec<(String, String)>;
+
+pub enum Saved {
+    Yes(String),
+    /// The file is no longer what the editor started from. This is what it says now.
+    ChangedElsewhere(String),
+}
+
+/// The wReady folder. The lock makes each change read and write a file in one go, so a save
+/// and a renumbering of the same scene can't undo each other.
+#[derive(Clone)]
+pub struct Library(PathBuf, Arc<Mutex<()>>);
+
+fn today() -> String {
+    jiff::ZonedDateTime::now().date().to_string()
+}
+
+/// Writes next to the file and then renames, so a failure never leaves half a scene.
+fn replace_file(path: &Path, text: &str) -> io::Result<()> {
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    let draft = path.with_file_name(format!(".{name}.tmp-{}", std::process::id()));
+    let done = fs::File::create(&draft)
+        .and_then(|mut file| {
+            file.write_all(text.as_bytes())
+                .and_then(|()| file.sync_all())
+        })
+        .and_then(|()| fs::rename(&draft, path));
+    if done.is_err() {
+        let _ = fs::remove_file(&draft);
+    }
+    done
+}
+
+/// A title as part of a file name.
+fn slug(title: &str) -> String {
+    let plain: String = title
+        .to_lowercase()
+        .chars()
+        .filter(|c| !matches!(c, '\'' | '’'))
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { ' ' })
+        .collect();
+    let words: Vec<&str> = plain.split_whitespace().collect();
+    if words.is_empty() {
+        "scene".into()
+    } else {
+        words.join("-")
+    }
+}
+
+impl Library {
+    /// Opens the wReady folder. Fails when there are no scenes in it.
+    pub fn open(root: PathBuf) -> Result<Library> {
+        let library = Library(root, Arc::default());
+        fs::read_dir(library.scenes())
+            .with_context(|| format!("There are no scenes in {}.", library.0.display()))?;
+        Ok(library)
+    }
+
+    fn lock(&self) -> MutexGuard<'_, ()> {
+        self.1.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+    fn scenes(&self) -> PathBuf {
+        self.0.join("src/content/scenes")
+    }
+    fn file(&self, id: &str) -> PathBuf {
+        self.scenes().join(format!("{id}.mdx"))
+    }
+    fn deleted(&self, id: &str) -> PathBuf {
+        self.0.join(".backups/deleted").join(format!("{id}.mdx"))
+    }
+
+    /// The projects that have scenes.
+    pub fn projects(&self) -> Vec<String> {
+        let entries = fs::read_dir(self.scenes()).into_iter().flatten().flatten();
+        let mut names: Vec<String> = entries
+            .filter(|entry| entry.path().is_dir())
+            .filter_map(|entry| entry.file_name().into_string().ok())
+            .collect();
+        names.sort();
+        names
+    }
+
+    pub fn project_title(&self, project: &str) -> String {
+        ["mdx", "md"]
+            .iter()
+            .find_map(|end| {
+                let path = self.0.join(format!("src/content/projects/{project}.{end}"));
+                let raw = fs::read_to_string(path).ok()?;
+                field(split_file(&raw).0, "title")
+            })
+            .unwrap_or_else(|| project.to_string())
+    }
+
+    /// Every scene of a project, in script order.
+    pub fn list(&self, project: &str) -> Result<Vec<SceneFile>> {
+        let mut scenes = Vec::new();
+        self.collect(project, &mut scenes)?;
+        scenes.sort_by(|a, b| (a.number, &a.id).cmp(&(b.number, &b.id)));
+        Ok(scenes)
+    }
+
+    fn collect(&self, folder: &str, scenes: &mut Vec<SceneFile>) -> Result<()> {
+        for entry in fs::read_dir(self.scenes().join(folder))? {
+            let entry = entry?;
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if name.starts_with('.') {
+                continue;
+            }
+            if entry.path().is_dir() {
+                self.collect(&format!("{folder}/{name}"), scenes)?;
+            } else if let Some(name) = name.strip_suffix(".mdx") {
+                scenes.push(self.read(&format!("{folder}/{name}"))?);
+            }
+        }
+        Ok(())
+    }
+
+    pub fn read(&self, id: &str) -> Result<SceneFile> {
+        let raw = self.read_raw(id)?;
+        let front = split_file(&raw).0;
+        let text = |key| field(front, key).unwrap_or_default();
+        let title = text("title");
+        Ok(SceneFile {
+            id: id.to_string(),
+            title: if title.is_empty() {
+                "Untitled".into()
+            } else {
+                title
+            },
+            number: text("sceneNumber").parse().unwrap_or(0),
+            episode: text("episode")
+                .rsplit('/')
+                .next()
+                .unwrap_or_default()
+                .to_string(),
+            raw,
+        })
+    }
+
+    fn read_raw(&self, id: &str) -> Result<String> {
+        fs::read_to_string(self.file(id)).with_context(|| format!("The file of {id} can't be read"))
+    }
+
+    /// Writes a scene. The first change of a day keeps the scene as it was in `.backups/`.
+    fn change(&self, id: &str, current: &str, next: &str) -> Result<()> {
+        if next == current {
+            return Ok(());
+        }
+        let backup = self
+            .0
+            .join(".backups/scenes")
+            .join(today())
+            .join(format!("{id}.mdx"));
+        fs::create_dir_all(backup.parent().unwrap_or(&self.0))?;
+        match fs::File::create_new(&backup) {
+            Ok(mut file) => file.write_all(current.as_bytes())?,
+            Err(error) if error.kind() == ErrorKind::AlreadyExists => {}
+            Err(error) => return Err(error.into()),
+        }
+        Ok(replace_file(&self.file(id), next)?)
+    }
+
+    /// Saves a scene's text. `known` is the file as the editor last saw it. Changes from
+    /// elsewhere to the frontmatter only, such as a new scene number, stay as they are.
+    pub fn save(&self, id: &str, known: &str, body: &str) -> Result<Saved> {
+        let _lock = self.lock();
+        let current = self.read_raw(id)?;
+        let (front, old_body) = split_file(&current);
+        if old_body != split_file(known).1 {
+            return Ok(Saved::ChangedElsewhere(current));
+        }
+        let next = sync_heading(front, old_body, body) + body;
+        self.change(id, &current, &next)?;
+        Ok(Saved::Yes(next))
+    }
+
+    pub fn rename(&self, id: &str, title: &str) -> Result<()> {
+        let _lock = self.lock();
+        let current = self.read_raw(id)?;
+        let (front, body) = split_file(&current);
+        self.change(
+            id,
+            &current,
+            &(set_field(front, "title", &quoted(title)) + body),
+        )
+    }
+
+    /// Numbers the scenes 1, 2, 3… in this order and puts each in its episode. Only files
+    /// where that changes something are written.
+    pub fn arrange(&self, project: &str, order: &Order) -> Result<()> {
+        for (number, (id, episode)) in (1u32..).zip(order) {
+            let _lock = self.lock();
+            let scene = self.read(id)?;
+            let (front, body) = split_file(&scene.raw);
+            let mut front = front.to_string();
+            if scene.number != number {
+                front = set_field(&front, "sceneNumber", &number.to_string());
+            }
+            if &scene.episode != episode {
+                front = set_field(&front, "episode", &quoted(&format!("{project}/{episode}")));
+            }
+            self.change(id, &scene.raw, &(front + body))?;
+        }
+        Ok(())
+    }
+
+    /// Creates a scene's file and returns its id.
+    pub fn create(
+        &self,
+        project: &str,
+        episode: &str,
+        number: u32,
+        title: &str,
+        heading: &str,
+    ) -> Result<String> {
+        let heading = heading.to_uppercase();
+        let (place, time) = heading_facts(&heading);
+        let text = [
+            "---".to_string(),
+            format!("project: {}", quoted(project)),
+            format!("title: {}", quoted(title)),
+            format!("heading: {}", quoted(&heading)),
+            format!("sceneNumber: {number}"),
+            "location: []".to_string(),
+            format!("timeOfDay: {}", quoted(time.as_deref().unwrap_or("DAY"))),
+            format!("intOrExt: {}", quoted(place.as_deref().unwrap_or("INT"))),
+            format!("episode: {}", quoted(&format!("{project}/{episode}"))),
+            "characters: []".to_string(),
+            "status: \"first-draft\"".to_string(),
+            "---".to_string(),
+            format!("s-{heading}\n"),
+        ]
+        .join("\n");
+        let name = format!("s{number}-{}", slug(title));
+        let folder = format!("{project}/{episode}");
+        fs::create_dir_all(self.scenes().join(&folder))?;
+        for extra in 1.. {
+            let id = match extra {
+                1 => format!("{folder}/{name}"),
+                extra => format!("{folder}/{name}-{extra}"),
+            };
+            match fs::File::create_new(self.file(&id)) {
+                Ok(mut file) => {
+                    file.write_all(text.as_bytes())?;
+                    return Ok(id);
+                }
+                Err(error) if error.kind() == ErrorKind::AlreadyExists => {}
+                Err(error) => return Err(error.into()),
+            }
+        }
+        unreachable!("there is always another number")
+    }
+
+    /// Takes a scene out of the script. Its file moves to `.backups/deleted/`.
+    pub fn delete(&self, id: &str) -> Result<()> {
+        let kept = self.deleted(id);
+        fs::create_dir_all(kept.parent().unwrap_or(&self.0))?;
+        Ok(fs::rename(self.file(id), kept)?)
+    }
+
+    pub fn restore(&self, id: &str) -> Result<()> {
+        let file = self.file(id);
+        anyhow::ensure!(!file.exists(), "There is a new scene in its place");
+        Ok(fs::rename(self.deleted(id), file)?)
+    }
+
+    /// How many beats belong to a scene.
+    pub fn beats_of(&self, id: &str) -> usize {
+        fn count(folder: &Path, id: &str) -> usize {
+            let entries = fs::read_dir(folder).into_iter().flatten().flatten();
+            entries
+                .map(|entry| match entry.path() {
+                    path if path.is_dir() => count(&path, id),
+                    path => fs::read_to_string(path)
+                        .is_ok_and(|raw| field(split_file(&raw).0, "scene").as_deref() == Some(id))
+                        as usize,
+                })
+                .sum()
+        }
+        count(&self.0.join("src/content/beats"), id)
+    }
+}
+
+#[cfg(test)]
+pub mod tests {
+    use super::*;
+    use crate::blocks::{From, Kind, parse, write};
+
+    /// A wReady folder of its own with three scenes in two episodes. Gone when dropped.
+    pub struct Sample(pub PathBuf);
+    impl Drop for Sample {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    pub fn sample(name: &str) -> (Sample, Library) {
+        let root = std::env::temp_dir().join(format!("wready-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        for (episode, name, number) in [(1, "shed", 1), (1, "barn", 2), (2, "field", 3)] {
+            let folder = root.join(format!("src/content/scenes/show/episode-{episode}"));
+            fs::create_dir_all(&folder).unwrap();
+            let raw = format!(
+                "---\ntitle: \"{name}\"\nsceneNumber: {number}\nepisode: \"show/episode-{episode}\"\n---\n\na-One.\n"
+            );
+            fs::write(folder.join(format!("s{number}-{name}.mdx")), raw).unwrap();
+        }
+        (Sample(root.clone()), Library::open(root).unwrap())
+    }
+
+    fn outline(library: &Library) -> Vec<(u32, String, String)> {
+        let scenes = library.list("show").unwrap();
+        scenes
+            .into_iter()
+            .map(|s| (s.number, s.title, s.episode))
+            .collect()
+    }
+    fn row(number: u32, title: &str, episode: &str) -> (u32, String, String) {
+        (number, title.into(), episode.into())
+    }
+
+    #[test]
+    fn saving_keeps_the_first_version_of_the_day_and_refuses_a_stale_save() {
+        let (root, library) = sample("save");
+        let scene = library.list("show").unwrap().remove(0);
+        assert_eq!(scene.id, "show/episode-1/s1-shed");
+        let Saved::Yes(second) = library.save(&scene.id, &scene.raw, "\na-Two.\n").unwrap() else {
+            panic!("not saved");
+        };
+        library.save(&scene.id, &second, "\na-Three.\n").unwrap();
+        let stale = library.save(&scene.id, &scene.raw, "\na-Old.\n").unwrap();
+        assert!(matches!(stale, Saved::ChangedElsewhere(now) if now.ends_with("\na-Three.\n")));
+
+        let backup = root
+            .0
+            .join(".backups/scenes")
+            .join(today())
+            .join("show/episode-1/s1-shed.mdx");
+        assert_eq!(fs::read_to_string(backup).unwrap(), scene.raw);
+        // Nothing but the scenes is left in the folder
+        let folder = root.0.join("src/content/scenes/show/episode-1");
+        assert_eq!(fs::read_dir(folder).unwrap().count(), 2);
+    }
+
+    #[test]
+    fn a_save_keeps_a_number_that_changed_meanwhile() {
+        let (_root, library) = sample("number");
+        let scene = library.list("show").unwrap().remove(0);
+        let order: Order = [("1/s2-barn", "1"), ("1/s1-shed", "1"), ("2/s3-field", "2")]
+            .map(|(id, ep)| (format!("show/episode-{id}"), format!("episode-{ep}")))
+            .to_vec();
+        library.arrange("show", &order).unwrap();
+        let saved = library.save(&scene.id, &scene.raw, "\na-Two.\n").unwrap();
+        assert!(matches!(saved, Saved::Yes(_)));
+        let now = library.read(&scene.id).unwrap();
+        assert_eq!(now.number, 2);
+        assert!(now.raw.ends_with("\na-Two.\n"));
+    }
+
+    #[test]
+    fn a_new_scene_pushes_the_later_ones_down() {
+        let (_root, library) = sample("add");
+        let id = library
+            .create("show", "episode-1", 2, "Paul's “Idea”", "ext. farm - night")
+            .unwrap();
+        assert_eq!(id, "show/episode-1/s2-pauls-idea");
+        let order = [
+            ("show/episode-1/s1-shed", "episode-1"),
+            (id.as_str(), "episode-1"),
+            ("show/episode-1/s2-barn", "episode-1"),
+            ("show/episode-2/s3-field", "episode-2"),
+        ];
+        let order: Order = order
+            .iter()
+            .map(|(a, b)| (a.to_string(), b.to_string()))
+            .collect();
+        library.arrange("show", &order).unwrap();
+        assert_eq!(
+            outline(&library),
+            [
+                row(1, "shed", "episode-1"),
+                row(2, "Paul's “Idea”", "episode-1"),
+                row(3, "barn", "episode-1"),
+                row(4, "field", "episode-2"),
+            ]
+        );
+        let raw = library.read_raw(&id).unwrap();
+        assert!(
+            raw.contains("timeOfDay: \"NIGHT\"\nintOrExt: \"EXT\""),
+            "{raw}"
+        );
+        assert!(raw.ends_with("---\ns-EXT. FARM - NIGHT\n"), "{raw}");
+        // The same name again gets a file of its own
+        let again = library
+            .create("show", "episode-1", 2, "Paul's idea", "")
+            .unwrap();
+        assert_eq!(again, "show/episode-1/s2-pauls-idea-2");
+    }
+
+    #[test]
+    fn a_scene_moves_to_another_episode_without_a_new_file_name() {
+        let (_root, library) = sample("move");
+        let order = [("1/s2-barn", "1"), ("2/s3-field", "2"), ("1/s1-shed", "2")];
+        let order: Order = order
+            .iter()
+            .map(|(id, ep)| (format!("show/episode-{id}"), format!("episode-{ep}")))
+            .collect();
+        library.arrange("show", &order).unwrap();
+        assert_eq!(
+            outline(&library),
+            [
+                row(1, "barn", "episode-1"),
+                row(2, "field", "episode-2"),
+                row(3, "shed", "episode-2")
+            ]
+        );
+        assert_eq!(
+            library.list("show").unwrap()[2].id,
+            "show/episode-1/s1-shed"
+        );
+    }
+
+    #[test]
+    fn a_deleted_scene_comes_back_whole() {
+        let (_root, library) = sample("delete");
+        let before = library.list("show").unwrap();
+        library.delete(&before[1].id).unwrap();
+        assert_eq!(library.list("show").unwrap().len(), 2);
+        library.restore(&before[1].id).unwrap();
+        assert_eq!(library.list("show").unwrap(), before);
+    }
+
+    #[test]
+    fn a_new_title_changes_only_its_line() {
+        let (_root, library) = sample("title");
+        let before = library.list("show").unwrap().remove(0);
+        library.rename(&before.id, "The \"Shed\"").unwrap();
+        let after = library.list("show").unwrap().remove(0);
+        assert_eq!(after.title, "The \"Shed\"");
+        assert_eq!(
+            after.raw,
+            before.raw.replace("\"shed\"", r#""The \"Shed\"""#)
+        );
+    }
+
+    fn real() -> Vec<SceneFile> {
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..");
+        let scenes = Library::open(root)
+            .unwrap()
+            .list("her-majestys-displeasure")
+            .unwrap();
+        assert!(scenes.len() > 80, "only {} scenes found", scenes.len());
+        scenes
+    }
+
+    #[test]
+    fn every_real_scene_is_written_back_exactly_as_it_was() {
+        for scene in real() {
+            let (front, body) = split_file(&scene.raw);
+            assert!(
+                !front.is_empty() && scene.number > 0 && !scene.episode.is_empty(),
+                "{}",
+                scene.id
+            );
+            let text = parse(body, From::File);
+            assert!(!text.blocks.is_empty(), "{}", scene.id);
+            assert_eq!(write(&text.blocks, &text.tail), body, "{}", scene.id);
+        }
+    }
+
+    #[test]
+    fn an_edit_changes_only_its_line_in_every_real_scene() {
+        for scene in real() {
+            let body = split_file(&scene.raw).1;
+            let mut text = parse(body, From::File);
+            let Some(block) = text.blocks.iter_mut().find(|b| b.kind == Kind::Dialogue) else {
+                continue;
+            };
+            block.text = "Something new.".into();
+            let after = write(&text.blocks, &text.tail);
+            assert_eq!(after.lines().count(), body.lines().count(), "{}", scene.id);
+            let changed = after
+                .lines()
+                .zip(body.lines())
+                .filter(|(a, b)| a != b)
+                .count();
+            assert_eq!(changed, 1, "{}", scene.id);
+        }
+    }
+}

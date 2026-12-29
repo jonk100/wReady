@@ -1,0 +1,47 @@
+#!/usr/bin/env bash
+# Builds the wReady Script desktop app and puts it in the app menu. Run it again to update it.
+#
+#   scripts/install-script-editor                on this computer
+#   scripts/install-script-editor --to laptop    on another computer, over ssh
+#
+# What it changes: ~/.local/bin/wready-script, and its menu entry and icon in ~/.local/share.
+# Your script is never touched.
+set -euo pipefail
+
+host=
+case ${1:-} in
+  '') ;;
+  --to) host=${2:?Name a computer, such as laptop} ;;
+  *)
+    sed -n '2,8s/^# \{0,1\}//p' "$0"
+    exit 2
+    ;;
+esac
+cd "$(dirname "$(readlink -f "$0")")/../script-editor"
+
+run=(bash -c)
+[[ -z $host ]] || run=(ssh -o BatchMode=yes "$host")
+# shellcheck disable=SC2016 # the home folder of the computer it goes to
+home=$("${run[@]}" 'printf %s "$HOME"')
+
+cargo build --release --locked
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+install -Dm755 target/release/wready-script "$work/bin/wready-script"
+install -Dm644 icon.svg "$work/share/icons/hicolor/scalable/apps/wready-script.svg"
+install -d "$work/share/applications"
+sed "s|@HOME@|$home|" wready-script.desktop >"$work/share/applications/wready-script.desktop"
+
+# rsync writes a new file and renames it, so an open window is not disturbed
+rsync -rlE "$work/" "${host:+$host:}$home/.local/"
+# shellcheck disable=SC2016 # runs on the computer it was installed on
+"${run[@]}" 'update-desktop-database ~/.local/share/applications 2>/dev/null
+  icons=~/.local/share/icons/hicolor
+  # A newer folder date makes programs ignore the old icon index and look again.
+  if [[ -d $icons ]]; then touch "$icons"; fi
+  if missing=$(ldd ~/.local/bin/wready-script | grep "not found"); then
+    echo "wReady Script cannot start until these are installed:" >&2
+    echo "$missing" >&2
+    exit 1
+  fi'
+echo "wReady Script is in the app menu${host:+ on $host}."

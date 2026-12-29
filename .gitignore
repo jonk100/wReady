@@ -28,3 +28,6 @@ pnpm-debug.log*
 
 # earlier versions of scenes, kept by the script editor
 .backups/
+
+# Rust build output
+target/

@@ -1,0 +1,25 @@
+[package]
+name = "wready-script"
+version = "0.1.0"
+description = "The wReady script editor as a desktop app."
+edition = "2024"
+rust-version = "1.100"
+publish = false
+
+[dependencies]
+anyhow = "1.0.105"
+base64 = "0.22.1"
+dioxus = { version = "0.7.10", default-features = false, features = ["macro", "html", "signals", "hooks", "desktop", "document", "launch"] }
+# The versions Dioxus draws its window with: closing waits for a save, and words are spell-checked.
+gtk = "0.18"
+webkit2gtk = "2.0.1"
+wry = "0.53.5"
+jiff = { version = "1.1.1", default-features = false, features = ["std", "tz-system", "tzdb-zoneinfo"] }
+krilla = { version = "0.8.2", default-features = false, features = ["simple-text"] }
+regex = "1.13.2"
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+tokio = { version = "1", default-features = false, features = ["rt", "time"] }
+
+[lints.rust]
+unsafe_code = "forbid"

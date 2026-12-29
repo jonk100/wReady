@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=wReady Script
+Comment=Write Her Majesty's Displeasure as one continuous script
+Exec=@HOME@/.local/bin/wready-script
+Icon=wready-script
+Terminal=false
+Categories=Office;
+Keywords=screenplay;script;writing;episode;
+StartupWMClass=wready-script

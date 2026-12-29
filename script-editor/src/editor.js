@@ -1,0 +1,473 @@
+// The typing area. It runs inside the window for as long as the app does.
+//
+// Each scene is one editable area holding one <p data-type> per screenplay line. The
+// window handles typing inside a line; anything that adds, joins or removes lines goes
+// through `apply`, which redraws the scene from its lines. Rust reads and writes the files:
+// it sends the lines of a scene, and gets them back after every change.
+//
+// A line is { kind, text, from }. `from` is Rust's note of how the line looked in the file;
+// it is only passed along.
+
+const NEXT_KIND = {
+  scene: "action", action: "action", character: "dialogue", parenthetical: "dialogue",
+  dialogue: "action", transition: "scene", "act-break": "scene",
+};
+const TAB_ORDER = ["action", "character", "parenthetical", "dialogue", "transition", "scene"];
+const CLIPBOARD = "application/x-wready-script";
+
+const scenes = new Map(); // id -> { id, el, lines }
+const origin = new WeakMap(); // the line each <p> was drawn from
+const undoStack = [];
+const redoStack = [];
+let caretBefore = null;
+let typing = { key: "", at: 0 };
+
+const tell = (message) => dioxus.send(message);
+const areas = () => [...document.querySelectorAll(".scene-text")].filter((el) => !el.closest("[hidden]"));
+const usable = (scene) => scenes.get(scene.id) === scene && scene.el.isConnected && !scene.el.closest("[hidden]");
+function sceneOf(node) {
+  const element = node instanceof Element ? node : node?.parentElement;
+  const scene = scenes.get(element?.closest(".scene-text")?.dataset.scene);
+  return scene?.el.isConnected ? scene : undefined;
+}
+function withBrackets(text) {
+  const inner = text.trim().replace(/^\(/, "").replace(/\)$/, "").trim();
+  return inner ? `(${inner})` : "";
+}
+
+/* ── Page and lines ── */
+
+function draw(scene) {
+  if (!scene.lines.length) scene.lines = [{ kind: "action", text: "" }];
+  scene.el.replaceChildren(...scene.lines.map((line) => {
+    const p = document.createElement("p");
+    p.dataset.type = line.kind;
+    if (line.text) p.textContent = line.text;
+    else p.append(document.createElement("br"));
+    origin.set(p, line);
+    return p;
+  }));
+}
+
+function read(scene) {
+  return [...scene.el.children].map((p) => ({
+    kind: p.dataset.type ?? "action",
+    text: (p.textContent ?? "").replace(/\n/g, " "),
+    from: origin.get(p)?.from,
+  }));
+}
+
+/* ── Cursor ── */
+
+function pointAt(scene, node, offset) {
+  const lines = [...scene.el.children];
+  if (node === scene.el) {
+    if (offset < lines.length) return { line: offset, offset: 0 };
+    return { line: lines.length - 1, offset: lines.at(-1)?.textContent.length ?? 0 };
+  }
+  const line = lines.findIndex((p) => p.contains(node));
+  const range = document.createRange();
+  range.selectNodeContents(lines[line]);
+  range.setEnd(node, offset);
+  return { line, offset: range.toString().length };
+}
+
+function selected(scene) {
+  const selection = getSelection();
+  if (!selection.rangeCount) return null;
+  const range = selection.getRangeAt(0);
+  if (!scene.el.contains(range.startContainer) || !scene.el.contains(range.endContainer)) return null;
+  return {
+    start: pointAt(scene, range.startContainer, range.startOffset),
+    end: pointAt(scene, range.endContainer, range.endOffset),
+  };
+}
+
+function domPoint(scene, { line, offset }) {
+  const p = scene.el.children[Math.min(line, scene.el.children.length - 1)];
+  const walker = document.createTreeWalker(p, NodeFilter.SHOW_TEXT);
+  let left = offset;
+  for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+    if (left <= node.length) return [node, left];
+    left -= node.length;
+  }
+  return [p, p.textContent ? p.childNodes.length : 0];
+}
+
+function select(scene, start, end = start) {
+  scene.el.focus({ preventScroll: true });
+  getSelection().setBaseAndExtent(...domPoint(scene, start), ...domPoint(scene, end));
+  scene.el.children[end.line]?.scrollIntoView({ block: "nearest" });
+}
+
+const isCaret = ({ start, end }) => start.line === end.line && start.offset === end.offset;
+
+/* ── Changes ── */
+
+/** Records what the page now says. `key` groups one run of typing into one undo step. */
+function commit(scene, key = "") {
+  const lines = read(scene);
+  const same = lines.length === scene.lines.length &&
+    lines.every((l, i) => l.text === scene.lines[i].text && l.kind === scene.lines[i].kind);
+  if (same) return;
+  const now = Date.now();
+  if (!key || key !== typing.key || now - typing.at > 1500) remember(scene);
+  typing = { key, at: now };
+  redoStack.length = 0;
+  changed(scene, lines);
+}
+
+function remember(scene) {
+  undoStack.push({ scene, lines: scene.lines, caret: caretBefore });
+  if (undoStack.length > 1000) undoStack.shift();
+}
+
+function changed(scene, lines) {
+  scene.lines = lines;
+  tell({ changed: { id: scene.id, lines } });
+}
+
+/** Redraws a scene from new lines as one undo step. */
+function apply(scene, lines, start, end = start) {
+  remember(scene);
+  redoStack.length = 0;
+  typing.key = "";
+  changed(scene, lines);
+  draw(scene);
+  select(scene, start, end);
+}
+
+/** Undo and redo work on the scenes in view. */
+function travel(from, to) {
+  const at = from.findLastIndex((step) => usable(step.scene));
+  if (at < 0) return;
+  const [{ scene, lines, caret }] = from.splice(at, 1);
+  to.push({ scene, lines: scene.lines, caret: selected(scene) });
+  typing.key = "";
+  changed(scene, lines);
+  draw(scene);
+  if (caret) select(scene, caret.start, caret.end);
+}
+
+/**
+ * The scene's lines with the selection replaced by text or by lines. `openStart` and
+ * `openEnd` say that the first or last of those lines is only a part of one, so it joins
+ * the text it lands next to.
+ */
+function replaced(scene, { start, end }, insert, { openStart = false, openEnd = false } = {}) {
+  const lines = [...scene.lines];
+  const first = lines[start.line];
+  const last = lines[end.line];
+  const head = first.text.slice(0, start.offset);
+  const rest = last.text.slice(end.offset);
+  const count = end.line - start.line + 1;
+
+  if (typeof insert === "string") {
+    // With nothing left of the first line, what remains is the last line, so it stays that kind.
+    const keep = head || !rest ? first : last;
+    lines.splice(start.line, count, { ...keep, text: head + insert + rest });
+    return { lines, caret: { line: start.line, offset: head.length + insert.length } };
+  }
+  const added = insert.map((line) => ({ ...line }));
+  if (head && openStart) added[0] = { ...first, text: head + added[0].text };
+  else if (head) added.unshift({ ...first, text: head });
+  const line = start.line + added.length - 1;
+  const { length } = added.at(-1).text;
+  if (rest && openEnd) added.at(-1).text += rest;
+  else if (rest) added.push({ kind: last.kind, text: rest });
+  lines.splice(start.line, count, ...added);
+  return { lines, caret: { line, offset: length } };
+}
+
+function enter(scene, range) {
+  const { lines, caret } = isCaret(range)
+    ? { lines: [...scene.lines], caret: range.start }
+    : replaced(scene, range, "");
+  const { line, offset } = caret;
+  const now = lines[line];
+  const bare = now.kind === "parenthetical" ? now.text.replace(/[()]/g, "") : now.text;
+
+  if (!bare.trim() && now.kind !== "action") {
+    lines[line] = { ...now, kind: "action", text: "" };
+    return apply(scene, lines, { line, offset: 0 });
+  }
+  const closing = now.kind === "parenthetical" && now.text.slice(offset) === ")";
+  if (offset >= now.text.length || closing) {
+    lines.splice(line + 1, 0, { kind: NEXT_KIND[now.kind], text: "" });
+  } else if (offset === 0) {
+    lines.splice(line, 0, { kind: "action", text: "" });
+  } else {
+    // The space at the split stays on the first line, so joining them again restores it.
+    const split = offset + now.text.slice(offset).search(/\S|$/);
+    lines.splice(line, 1,
+      { ...now, text: now.text.slice(0, split) },
+      { kind: now.kind, text: now.text.slice(split) });
+  }
+  apply(scene, lines, { line: line + 1, offset: 0 });
+}
+
+/** Joins a line to the one above it. */
+function join(scene, line) {
+  const lines = [...scene.lines];
+  const [above, below] = [lines[line - 1], lines[line]];
+  if (!above || !below) return;
+  lines.splice(line - 1, 2, above.text ? { ...above, text: above.text + below.text } : below);
+  apply(scene, lines, { line: line - 1, offset: above.text.length });
+}
+
+function setKind(scene, range, kind) {
+  const lines = scene.lines.map((line, i) => {
+    if (i < range.start.line || i > range.end.line || line.kind === kind) return line;
+    let { text } = line;
+    if (line.kind === "parenthetical") text = text.replace(/^\(|\)$/g, "");
+    if (kind === "parenthetical") text = withBrackets(text) || "()";
+    return { ...line, kind, text };
+  });
+  const move = ({ line, offset }) => {
+    const [was, is] = [scene.lines[line], lines[line]];
+    const shift = (is.kind === "parenthetical") - (was.kind === "parenthetical");
+    return { line, offset: Math.max(0, Math.min(offset + shift, is.text.length)) };
+  };
+  apply(scene, lines, move(range.start), move(range.end));
+  report();
+}
+
+/** Recognises a line's kind from how it starts, as you type it. */
+function recognise(scene) {
+  const at = selected(scene)?.start;
+  if (!at) return false;
+  const p = scene.el.children[at.line];
+  const text = p.textContent;
+  const kind = p.dataset.type;
+  if (kind === "action" && /^(int\.|ext\.|int\.?\/ext)/i.test(text)) p.dataset.type = "scene";
+  else if (kind === "action" && /^((SMASH |MATCH |JUMP )?CUT TO|FADE (IN|OUT|TO BLACK)|DISSOLVE TO)[:.]$/.test(text)) {
+    p.dataset.type = "transition";
+  } else if (kind === "dialogue" && text === "(") {
+    p.dataset.type = "parenthetical";
+    p.textContent = "()";
+    select(scene, { line: at.line, offset: 1 });
+  } else return false;
+  return true;
+}
+
+/* ── Typing ── */
+
+document.addEventListener("beforeinput", (event) => {
+  const scene = sceneOf(event.target);
+  const range = scene && selected(scene);
+  if (!range || event.isComposing) return;
+  caretBefore = range;
+  const { inputType } = event;
+
+  if (inputType === "insertParagraph" || inputType === "insertLineBreak") {
+    event.preventDefault();
+    enter(scene, range);
+  } else if (inputType === "insertReplacementText") {
+    return; // a spelling suggestion
+  } else if (/^(insertFrom|format|history)/.test(inputType)) {
+    event.preventDefault();
+  } else if (range.start.line !== range.end.line && /^(insert|delete)/.test(inputType)) {
+    event.preventDefault();
+    const { lines, caret } = replaced(scene, range, inputType === "insertText" ? event.data ?? "" : "");
+    apply(scene, lines, caret);
+  } else if (inputType.startsWith("delete") && isCaret(range)) {
+    const { line, offset } = range.start;
+    if (inputType.endsWith("Backward") && offset === 0) {
+      event.preventDefault();
+      join(scene, line);
+    } else if (inputType.endsWith("Forward") && offset >= scene.lines[line].text.length) {
+      event.preventDefault();
+      join(scene, line + 1);
+    }
+  }
+});
+
+document.addEventListener("input", (event) => {
+  const scene = sceneOf(event.target);
+  if (!scene || event.isComposing) return;
+  const { inputType } = event;
+  if (inputType === "insertText" && recognise(scene)) {
+    commit(scene);
+    report();
+  } else commit(scene, `${inputType}:${scene.id}:${selected(scene)?.start.line}`);
+});
+document.addEventListener("compositionend", (event) => {
+  const scene = sceneOf(event.target);
+  if (scene) commit(scene);
+});
+
+document.addEventListener("keydown", (event) => {
+  const command = event.ctrlKey || event.metaKey;
+  const key = event.key.toLowerCase();
+  if (command && (key === "s" || key === "p")) {
+    event.preventDefault();
+    tell(key === "s" ? "save" : "pdf");
+    return;
+  }
+  if (key === "escape") tell("escape");
+  if (event.target.closest?.("input")) return;
+  if (command && (key === "z" || key === "y")) {
+    event.preventDefault();
+    if (key === "y" || event.shiftKey) travel(redoStack, undoStack);
+    else travel(undoStack, redoStack);
+    return;
+  }
+
+  const scene = sceneOf(event.target);
+  const range = scene && selected(scene);
+  if (!range || command || event.altKey) return;
+  if (event.key === "Tab") {
+    event.preventDefault();
+    caretBefore = range;
+    const now = TAB_ORDER.indexOf(scene.lines[range.start.line].kind);
+    const step = event.shiftKey ? -1 : 1;
+    setKind(scene, range, TAB_ORDER[(now + step + TAB_ORDER.length) % TAB_ORDER.length]);
+  } else if (event.key.startsWith("Arrow") && !event.shiftKey && isCaret(range)) {
+    crossScenes(event, scene, range.start);
+  }
+});
+
+/** Lets the arrow keys walk from one scene into the next. */
+function crossScenes(event, scene, { line, offset }) {
+  const p = scene.el.children[line];
+  const caret = getSelection().getRangeAt(0).getClientRects()[0] ?? p.getBoundingClientRect();
+  const box = p.getBoundingClientRect();
+  const up = line === 0 &&
+    ((event.key === "ArrowUp" && caret.top - box.top < caret.height * 0.8) || (event.key === "ArrowLeft" && offset === 0));
+  const down = line === scene.lines.length - 1 &&
+    ((event.key === "ArrowDown" && box.bottom - caret.bottom < caret.height * 0.8) ||
+      (event.key === "ArrowRight" && offset === scene.lines[line].text.length));
+  if (!up && !down) return;
+  const all = areas();
+  const next = sceneOf(all[all.indexOf(scene.el) + (up ? -1 : 1)]);
+  if (!next) return;
+  event.preventDefault();
+  const target = up ? next.lines.length - 1 : 0;
+  select(next, { line: target, offset: up ? next.lines[target].text.length : 0 });
+}
+
+/* ── Copy and paste ── */
+
+function copy(event) {
+  const scene = sceneOf(event.target);
+  const range = scene && selected(scene);
+  if (!range || isCaret(range)) return;
+  const { start, end } = range;
+  const lines = scene.lines.slice(start.line, end.line + 1).map(({ kind, text }, i, all) => ({
+    kind,
+    text: text.slice(i === 0 ? start.offset : 0, i === all.length - 1 ? end.offset : undefined),
+  }));
+  event.preventDefault();
+  event.clipboardData.setData("text/plain", lines.map((l) => l.text).join("\n"));
+  const openStart = start.offset > 0;
+  const openEnd = end.offset < scene.lines[end.line].text.length;
+  event.clipboardData.setData(CLIPBOARD, JSON.stringify({ lines, openStart, openEnd }));
+  if (event.type !== "cut") return;
+  caretBefore = range;
+  const { lines: left, caret } = replaced(scene, range, "");
+  apply(scene, left, caret);
+}
+document.addEventListener("copy", copy);
+document.addEventListener("cut", copy);
+
+function insert(lines, open) {
+  const scene = sceneOf(getSelection().anchorNode);
+  const range = scene && selected(scene);
+  if (!range || !lines.length) return;
+  caretBefore = range;
+  const { lines: all, caret } = replaced(scene, range, lines.length === 1 ? lines[0].text : lines, open);
+  apply(scene, all, caret);
+}
+document.addEventListener("paste", (event) => {
+  if (!sceneOf(event.target)) return;
+  event.preventDefault();
+  const own = event.clipboardData.getData(CLIPBOARD);
+  const text = event.clipboardData.getData("text/plain").replace(/\r\n?/g, "\n");
+  if (own) {
+    const { lines, ...open } = JSON.parse(own);
+    insert(lines, open);
+  }
+  else if (!/\n[^]*\S/.test(text)) insert([{ kind: "action", text: text.replace(/\n/g, "") }]);
+  else tell({ paste: text }); // Rust reads it as a script and answers with its lines
+});
+// A file dropped on the window would open in place of the script
+for (const type of ["dragover", "drop"]) document.addEventListener(type, (event) => event.preventDefault());
+
+/* ── The bar and the scene list ── */
+
+let reported = "";
+/** Tells Rust where the cursor is, for the bar and the scene list. */
+function report() {
+  const scene = sceneOf(getSelection().anchorNode);
+  const range = scene && selected(scene);
+  if (!range) return;
+  const kind = scene.lines[range.start.line]?.kind ?? "action";
+  if (reported === kind + scene.id) return;
+  reported = kind + scene.id;
+  tell({ at: { id: scene.id, kind } });
+  document.querySelector(`[data-link="${scene.id}"]`)?.scrollIntoView({ block: "nearest" });
+}
+document.addEventListener("selectionchange", report);
+
+const kindButton = (event) => event.target.closest?.("[data-kind]");
+document.addEventListener("mousedown", (event) => {
+  if (kindButton(event)) event.preventDefault(); // keeps the cursor in the script
+});
+document.addEventListener("click", (event) => {
+  const button = kindButton(event);
+  const scene = button && sceneOf(getSelection().anchorNode);
+  const range = scene && selected(scene);
+  if (!range) return;
+  caretBefore = range;
+  setKind(scene, range, button.dataset.kind);
+});
+window.addEventListener("focus", () => tell("focus"));
+
+/* ── Messages from Rust ── */
+
+/** Finds a scene's area. The window may still be busy adding it. */
+async function areaOf(id) {
+  for (let tries = 0; tries < 300; tries++) {
+    const el = document.querySelector(`.scene-text[data-scene="${id}"]`);
+    if (el) return el;
+    await new Promise((done) => setTimeout(done, 10));
+  }
+}
+
+async function load(id, lines) {
+  const el = await areaOf(id);
+  if (!el) return;
+  const known = scenes.get(id);
+  if (known?.el === el) {
+    // The scene changed in its file. Undo brings the earlier text back.
+    caretBefore = null;
+    remember(known);
+    typing.key = "";
+    const range = selected(known);
+    known.lines = lines;
+    draw(known);
+    if (range) select(known, { line: Math.min(range.start.line, known.lines.length - 1), offset: 0 });
+    return;
+  }
+  const scene = { id, el, lines };
+  scenes.set(id, scene);
+  draw(scene);
+}
+
+tell("ready");
+while (true) {
+  const message = await dioxus.recv();
+  if (message.load) for (const { id, lines } of message.load) await load(id, lines);
+  if (message.insert) insert(message.insert);
+  if (message.go) {
+    const { id, end } = message.go;
+    await areaOf(id);
+    // Wait for the window to show the right episode
+    await new Promise((done) => setTimeout(done, 30));
+    const scene = scenes.get(id);
+    if (!scene || !usable(scene)) continue;
+    const last = scene.lines.length - 1;
+    select(scene, end ? { line: last, offset: scene.lines[last].text.length } : { line: 0, offset: 0 });
+    scene.el.closest("section").scrollIntoView({ block: "start" });
+  }
+}

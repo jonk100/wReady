@@ -1,0 +1,153 @@
+/* The script editor: a bar, a list of scenes, and the page itself. The colours are the site's. */
+
+body {
+  --bar-height: 3rem;
+  --accent: rgb(232, 197, 71);
+  --bg: #0f0f0f;
+  --bg-bar: #181816;
+  --bg-hover: #2a2a26;
+  --line: rgba(201, 202, 167, 0.25);
+  --text: #deddd8;
+  --text-soft: #cac4b6;
+  --text-bright: #ffea9d;
+  --paper: #f8f6f0;
+  --ink: #1d1b18;
+  --ink-soft: #6d675d;
+  margin: 0;
+  background: var(--bg);
+  color: var(--text);
+  font-family: "Atkinson", sans-serif;
+}
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+button { padding: 0.25rem 0.5rem; border: 0; border-radius: 3px; background: none; color: var(--text-soft); font: inherit; cursor: pointer; }
+.broken { max-width: 40rem; margin: 20vh auto; line-height: 1.5; }
+
+/* ── Bar ── */
+.bar {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  gap: 0.25rem 1rem;
+  min-height: var(--bar-height);
+  padding: 0 1rem;
+  background: var(--bg-bar);
+  border-bottom: 1px solid var(--line);
+  font-size: 0.875rem;
+  white-space: nowrap;
+}
+.bar-episodes, .bar-kinds { display: flex; flex-wrap: wrap; gap: 0.25rem; }
+.bar-kinds { padding-left: 1rem; border-left: 1px solid var(--line); }
+.bar button:hover { background: var(--bg-hover); }
+.bar button[aria-pressed="true"] { background: var(--accent); color: #1b1604; }
+.bar-pages { margin-left: auto; color: var(--text-soft); font-variant-numeric: tabular-nums; }
+.bar-status { min-width: 4.5rem; color: var(--text-soft); }
+.bar-status[data-state="problem"] { color: #ff9d8a; font-weight: 700; white-space: normal; }
+
+/* ── Scene list ── */
+.scenes {
+  position: fixed;
+  top: calc(var(--bar-height) + 1px);
+  bottom: 0;
+  left: 0;
+  width: 16rem;
+  box-sizing: border-box;
+  overflow-y: auto;
+  padding: 0.75rem 0.5rem 2rem;
+  font-size: 0.875rem;
+}
+.scenes h2 { margin: 1rem 0.5rem 0.25rem; font-size: 0.875rem; color: var(--text); }
+.scenes button[data-link], .scenes-row {
+  display: grid;
+  grid-template-columns: 1.75rem 1fr;
+  box-sizing: border-box;
+  width: 100%;
+  padding: 0.25rem 0.5rem;
+  line-height: 1.35;
+  text-align: left;
+}
+.scenes button:hover { background: #1f1f1c; }
+.scenes button[aria-current] { background: var(--bg-hover); color: var(--text-bright); }
+.scenes-number { font-variant-numeric: tabular-nums; opacity: 0.75; }
+.scenes-row { color: var(--text-soft); }
+.scenes-row[data-moving="true"] { color: var(--text-bright); }
+.scenes-moving { margin: 0 0.5rem 0.5rem; color: var(--text-bright); line-height: 1.35; }
+.scenes .scenes-cancel { margin-left: 0.5rem; border: 1px solid var(--line); }
+.scenes .place { display: block; width: calc(100% - 2.25rem); margin-left: 2.25rem; padding: 0.125rem 0.5rem; border: 1px dashed var(--line); font-size: 0.8125rem; text-align: left; }
+.scenes .place:hover { border-color: var(--accent); background: var(--bg-hover); color: var(--text-bright); }
+
+/* ── The page ── */
+.paper {
+  box-sizing: border-box;
+  width: 8.5in;
+  max-width: calc(100vw - 18rem);
+  margin: 1.5rem auto 40vh;
+  transform: translateX(8rem);
+  padding: 1in 1in 1in 1.5in;
+  background: var(--paper);
+  color: var(--ink);
+  font: 12pt/1.15 "Courier Prime", "Courier New", Courier, monospace;
+}
+.paper button { color: inherit; }
+.episode-title { margin: 3rem 0; font: inherit; font-weight: 700; text-align: center; text-transform: uppercase; }
+.scene-part { margin-bottom: 2.5rem; scroll-margin-top: calc(var(--bar-height) + 1rem); }
+.scene-part:first-child .episode-title { margin-top: 0; }
+.scene-label, .scene-form, .conflict, .notice { font: 0.8125rem/1.4 "Atkinson", sans-serif; }
+.scene-label {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  margin: 0 0 0.75rem -0.75in;
+  color: var(--ink-soft);
+}
+.scene-actions button { padding: 0.125rem 0.375rem; }
+.scene-actions button:hover { background: #e6e2d6; color: var(--ink); }
+.scene-form { display: flex; flex-wrap: wrap; align-items: end; gap: 0.5rem; margin: 0 0 0.75rem -0.75in; }
+.scene-new { margin-top: 1.5rem; padding: 0.75rem; background: #ece8dc; }
+.scene-form label { flex: 1 1 12rem; }
+.scene-form input { display: block; scroll-margin: 8rem; box-sizing: border-box; width: 100%; margin-top: 0.125rem; padding: 0.375rem; border: 1px solid #a59f90; border-radius: 3px; background: #fff; color: var(--ink); font: inherit; }
+.scene-form input::placeholder { color: var(--ink-soft); }
+.scene-form button, .conflict button { padding: 0.375rem 0.625rem; border: 1px solid #a59f90; }
+.scene-form button[type="submit"] { border-color: var(--ink); background: var(--ink); color: var(--paper); }
+.paper :focus-visible { outline-color: #7a5f00; }
+.conflict { margin-bottom: 1rem; padding: 0.75rem; background: #ffe2bd; font-size: 0.9375rem; }
+.conflict p { margin: 0 0 0.5rem; }
+.conflict button + button { margin-left: 0.5rem; }
+
+.scene-text { outline: none; white-space: pre-wrap; overflow-wrap: break-word; caret-color: #b3261e; }
+.paper .scene-text:focus-visible { outline: none; }
+.scene-text p { margin: 1em 0 0; max-width: 61ch; }
+.scene-text p:first-child { margin-top: 0; }
+.scene-text p[data-type="scene"] { font-weight: 700; text-transform: uppercase; }
+.scene-text p[data-type="character"] { margin-left: 22ch; text-transform: uppercase; }
+.scene-text p[data-type="parenthetical"] { margin: 0 0 0 16ch; max-width: 25ch; }
+.scene-text p[data-type="dialogue"] { margin: 0 0 0 10ch; max-width: 35ch; }
+.scene-text p[data-type="transition"] { text-align: right; text-transform: uppercase; }
+.scene-text p[data-type="act-break"] { text-align: center; text-transform: uppercase; }
+
+/* ── Messages ── */
+.notice {
+  position: fixed;
+  bottom: 1.5rem;
+  left: 50%;
+  z-index: 3;
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  max-width: 40rem;
+  padding: 0.625rem 0.75rem 0.625rem 1rem;
+  transform: translateX(-50%);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--bg-hover);
+  font-size: 0.9375rem;
+}
+.notice button { border: 1px solid var(--line); color: var(--text-bright); }
+
+@media (max-width: 1450px) { .bar { flex-wrap: wrap; } }
+@media (max-width: 1000px) {
+  .paper { padding: 1in 0.5in; }
+  .scene-label, .scene-form { margin-left: 0; }
+}

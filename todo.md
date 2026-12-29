@@ -59,7 +59,9 @@
 [x] - add all locations to her majesty's displeasure
 [x] - add all episodes to her majesty's displeasure
 [x] - script editor: a whole episode or the series as one script, saved as you type
-[ ] - script editor: add, move and delete whole scenes (renumbers the files)
+[x] - script editor as a desktop app in Rust, with adding, moving, renaming and deleting whole scenes
+[ ] - script editor: remove the browser version (/write) once the desktop app has proved itself
+[ ] - script editor: install the desktop app on the laptop (scripts/install-script-editor --to laptop)
 [ ] - scene pages: lines with *italics* show their a-/d- codes
 [ ] - implement beat timeline visualization
 [ ] - add character relationship diagrams

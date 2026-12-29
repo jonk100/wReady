@@ -47,6 +47,8 @@ export default defineConfig({
    * Vite configuration
    */
   vite: {
+    // The desktop app's build folder has thousands of files that change
+    server: { watch: { ignored: ['**/script-editor/**'] } },
     resolve: {
       alias: {
         '@': root,

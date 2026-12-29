@@ -20,6 +20,27 @@ It is not a CMS. It is not a public-facing blog. It is a structured writing envi
 
 ## Writing a Script
 
+There are two editors for the same scene files. Use either one: they notice each other's changes.
+
+### wReady Script, the desktop app
+
+Open **wReady Script** from the app menu. It opens where you left off, as one continuous screenplay, with a button for each episode and **All** for the whole series.
+
+- Everything saves as you type, into the scene files in `src/content/scenes/`. Only the lines you change are rewritten. Closing the window saves first.
+- **Enter** starts the next line, **Tab** changes what kind of line it is, and so do the buttons in the bar. `INT.`, `EXT.`, `CUT TO:` and an opening bracket under a name are recognised as you type.
+- **Ctrl+Z** and **Ctrl+Shift+Z** undo and redo.
+- **Rename**, **Move**, **Add scene after** and **Delete** are above each scene. The later scenes are renumbered. A move or a delete can be undone with the button in the message; a deleted scene's file is kept in `.backups/deleted/`.
+- A scene's file name never changes, because beats point to it. The order is in each file's `sceneNumber`, and the episode in `episode`.
+- **PDF** (Ctrl+P) saves what is in view in Downloads and opens it: US Letter, a title page, page numbers, `(MORE)` and `(CONT'D)`, and `*italics*` and `**bold**`. The page count in the bar is the PDF's.
+- The first change to a scene each day keeps the earlier version in `.backups/scenes/<date>/`.
+- When a scene file changes elsewhere, such as on the other computer, the window shows the new text as soon as you return to it. If you both changed the same scene, it asks which version to keep.
+
+Install or update it with `scripts/install-script-editor`, or `scripts/install-script-editor --to laptop` for another computer. It needs Rust to build and `webkit2gtk4.1` to run. It reads the wReady folder in `~/Projects`, or the one in `WREADY_DIR`.
+
+The code is in `script-editor/`: Rust with Dioxus, except the typing area in `src/editor.js`. Run its tests there with `cargo test`.
+
+### The editor in the browser
+
 Open **wReady** from the app menu (or run `scripts/open-writer`). It starts the app on this computer if needed and opens the script editor at `http://localhost:5185/write/her-majestys-displeasure/episode-1`.
 
 - `/write/<project>/<episode>` shows one episode as a continuous screenplay; `/write/<project>` shows the whole series.
@@ -46,8 +67,10 @@ writty/
 │   └── plots.md
 ├── public/
 │   └── fonts/                  # Atkinson Hyperlegible (regular + bold)
+├── script-editor/              # wReady Script, the desktop app (Rust)
 ├── scripts/                    # One-off data enrichment scripts (run via pnpm)
-│   ├── open-writer             # Starts the app and opens the script editor
+│   ├── install-script-editor   # Builds wReady Script and puts it in the app menu
+│   ├── open-writer             # Starts the app and opens the script editor in the browser
 │   ├── enrich-tmdb.ts          # Fetch TV show data from TMDB
 │   ├── enrich-actors.ts        # Fetch actor data from TMDB
 │   └── chords/

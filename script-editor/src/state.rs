@@ -1,0 +1,924 @@
+//! What the window knows, and everything it can do with it.
+
+use std::path::PathBuf;
+use std::time::Duration;
+
+use anyhow::Result;
+use dioxus::document::Eval;
+use dioxus::prelude::*;
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+use tokio::task::spawn_blocking;
+use tokio::time::sleep;
+
+use crate::blocks::{self, Block, From, Kind, Source};
+use crate::files::{Library, Order, Saved, SceneFile};
+use crate::pages::{self, Part};
+
+const SAVE_DELAY: Duration = Duration::from_millis(700);
+const RETRY_DELAY: Duration = Duration::from_secs(4);
+
+/// A line as the typing area knows it. `from` is a place in [`Scene::sources`].
+#[derive(Serialize, Deserialize)]
+struct Line {
+    kind: Kind,
+    text: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    from: Option<usize>,
+}
+
+/// What the typing area says.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+enum FromPage {
+    Ready,
+    Changed { id: String, lines: Vec<Line> },
+    At { id: String, kind: Kind },
+    Paste(String),
+    Save,
+    Pdf,
+    Escape,
+    Focus,
+}
+
+pub struct Scene {
+    pub file: SceneFile,
+    blocks: Vec<Block>,
+    tail: String,
+    /// Every line that came from the file. Only added to, because undo can bring back
+    /// lines from before the file changed.
+    sources: Vec<Source>,
+    /// Counts the changes, so a save waits for a pause in the typing.
+    edits: u64,
+    waiting: bool,
+    saving: bool,
+    error: Option<String>,
+    /// The file as it is now, when its text was also changed somewhere else.
+    pub conflict: Option<String>,
+}
+
+impl Scene {
+    fn new(file: SceneFile) -> Scene {
+        let mut scene = Scene {
+            file: SceneFile {
+                raw: String::new(),
+                ..file.clone()
+            },
+            blocks: Vec::new(),
+            tail: String::new(),
+            sources: Vec::new(),
+            edits: 0,
+            waiting: false,
+            saving: false,
+            error: None,
+            conflict: None,
+        };
+        scene.take(file);
+        scene
+    }
+
+    /// Starts again from what the file says.
+    fn take(&mut self, file: SceneFile) {
+        let text = blocks::parse(blocks::split_file(&file.raw).1, From::File);
+        self.sources
+            .extend(text.blocks.iter().filter_map(|block| block.source.clone()));
+        self.blocks = text.blocks;
+        self.tail = text.tail;
+        self.file = file;
+        self.waiting = false;
+        self.error = None;
+        self.conflict = None;
+    }
+
+    fn lines(&self) -> Vec<Line> {
+        let lines = self.blocks.iter().map(|block| Line {
+            kind: block.kind,
+            text: block.text.clone(),
+            from: block
+                .source
+                .as_ref()
+                .and_then(|source| self.sources.iter().rposition(|s| s == source)),
+        });
+        lines.collect()
+    }
+
+    fn set_lines(&mut self, lines: Vec<Line>) {
+        let blocks = lines.into_iter().map(|line| Block {
+            kind: line.kind,
+            text: line.text,
+            source: line.from.and_then(|from| self.sources.get(from).cloned()),
+        });
+        self.blocks = blocks.collect();
+    }
+
+    fn body(&self) -> String {
+        blocks::write(&self.blocks, &self.tail)
+    }
+    fn unsaved(&self) -> bool {
+        self.body() != blocks::split_file(&self.file.raw).1
+    }
+    /// Has words the file doesn't, or may be about to.
+    fn busy(&self) -> bool {
+        self.saving || self.waiting || self.conflict.is_some() || self.unsaved()
+    }
+}
+
+/// The part of a scene the bar and the lists show. Typing doesn't change it.
+#[derive(Clone, PartialEq)]
+pub struct Row {
+    pub id: String,
+    pub title: String,
+    pub number: u32,
+    pub episode: String,
+    pub conflict: bool,
+}
+
+#[derive(Clone, PartialEq)]
+pub struct Notice {
+    pub text: String,
+    pub undo: Option<Undo>,
+}
+
+/// How to go back to an earlier order of the scenes.
+#[derive(Clone, PartialEq)]
+pub struct Undo {
+    order: Order,
+    /// A deleted scene to bring back.
+    restore: Option<String>,
+    /// The message of the delete before this one, to show again after undoing this one.
+    earlier: Option<Box<Notice>>,
+}
+
+/// A small form in the script.
+#[derive(Clone, PartialEq)]
+pub enum Form {
+    AddAfter(String),
+    Rename(String),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Health {
+    Saved,
+    Busy,
+    Problem,
+}
+
+#[derive(Clone, Copy)]
+pub struct App {
+    library: CopyValue<Library>,
+    project: CopyValue<String>,
+    page: CopyValue<Option<Eval>>,
+    pub title: CopyValue<String>,
+    pub scenes: Signal<Vec<Scene>>,
+    /// The episode in view, or nothing for the whole series.
+    pub view: Signal<String>,
+    pub at: Signal<Option<(String, Kind)>>,
+    pub notice: Signal<Option<Notice>>,
+    pub form: Signal<Option<Form>>,
+    /// The scene that is being moved.
+    pub moving: Signal<Option<String>>,
+}
+
+/// Runs work that belongs to the window. Work started with `spawn` ends when the button or
+/// form it was started from disappears.
+fn run(work: impl Future<Output = ()> + 'static) {
+    dioxus::core::spawn_forever(work);
+}
+
+pub fn episode_name(id: &str) -> String {
+    match id.strip_prefix("episode-") {
+        Some(number) => format!("Episode {number}"),
+        None => id.to_string(),
+    }
+}
+
+fn home() -> PathBuf {
+    std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .unwrap_or_default()
+}
+fn variable(name: &str) -> Option<PathBuf> {
+    std::env::var_os(name)
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
+}
+
+/// Remembers the episode and the scene that were open.
+fn last_place_file() -> PathBuf {
+    let state = variable("XDG_STATE_HOME").unwrap_or_else(|| home().join(".local/state"));
+    state.join("wready-script/last-place")
+}
+
+/// The order of the scenes with one of them somewhere else: before another scene, or at the
+/// end of an episode.
+fn moved(mut order: Order, id: &str, episode: &str, before: Option<&str>) -> Order {
+    order.retain(|(other, _)| other != id);
+    let at = match before {
+        Some(before) => order.iter().position(|(other, _)| other == before),
+        None => order
+            .iter()
+            .rposition(|(_, other)| other == episode)
+            .map(|last| last + 1),
+    };
+    order.insert(
+        at.unwrap_or(order.len()),
+        (id.to_string(), episode.to_string()),
+    );
+    order
+}
+
+impl App {
+    /// Reads the script: the first project with scenes in `$WREADY_DIR` or `~/Projects/wReady`.
+    pub fn open() -> Result<App> {
+        let root = variable("WREADY_DIR").unwrap_or_else(|| home().join("Projects/wReady"));
+        let library = Library::open(root)?;
+        let project = library.projects().into_iter().next();
+        let project = project.ok_or_else(|| anyhow::anyhow!("There are no scenes yet."))?;
+        let scenes: Vec<Scene> = library
+            .list(&project)?
+            .into_iter()
+            .map(Scene::new)
+            .collect();
+        anyhow::ensure!(!scenes.is_empty(), "There are no scenes yet.");
+
+        let place = std::fs::read_to_string(last_place_file()).unwrap_or_default();
+        let mut place = place.lines().map(str::to_string);
+        let first = scenes[0].file.episode.clone();
+        let view = place
+            .next()
+            .filter(|view| view.is_empty() || scenes.iter().any(|s| &s.file.episode == view))
+            .unwrap_or(first);
+        let at = place
+            .next()
+            .filter(|id| scenes.iter().any(|s| &s.file.id == id));
+
+        Ok(App {
+            title: CopyValue::new(library.project_title(&project)),
+            library: CopyValue::new(library),
+            project: CopyValue::new(project),
+            page: CopyValue::new(None),
+            scenes: Signal::new(scenes),
+            view: Signal::new(view),
+            at: Signal::new(at.map(|id| (id, Kind::Action))),
+            notice: Signal::new(None),
+            form: Signal::new(None),
+            moving: Signal::new(None),
+        })
+    }
+
+    /* ── What the window shows ── */
+
+    pub fn rows(self) -> Vec<Row> {
+        let scenes = self.scenes.read();
+        let rows = scenes.iter().map(|scene| Row {
+            id: scene.file.id.clone(),
+            title: scene.file.title.clone(),
+            number: scene.file.number,
+            episode: scene.file.episode.clone(),
+            conflict: scene.conflict.is_some(),
+        });
+        rows.collect()
+    }
+
+    pub fn health(self) -> (Health, String) {
+        let scenes = self.scenes.read();
+        if let Some(error) = scenes.iter().find_map(|scene| scene.error.clone()) {
+            (Health::Problem, error)
+        } else if scenes.iter().any(|scene| scene.conflict.is_some()) {
+            (
+                Health::Problem,
+                "Not saved: see the note in the script".into(),
+            )
+        } else if scenes.iter().any(|scene| scene.saving || scene.waiting) {
+            (Health::Busy, "Saving…".into())
+        } else {
+            (Health::Saved, "Saved".into())
+        }
+    }
+
+    pub fn page_count(self) -> usize {
+        self.with_parts(|parts| pages::lay_out(parts).len())
+    }
+
+    /// The scenes in view, ready to print.
+    fn with_parts<T>(self, work: impl FnOnce(&[Part]) -> T) -> T {
+        let scenes = self.scenes.read();
+        let view = self.view.read();
+        let mut shown = "";
+        let mut parts = Vec::new();
+        for scene in scenes
+            .iter()
+            .filter(|s| view.is_empty() || s.file.episode == *view)
+        {
+            let begins = view.is_empty() && scene.file.episode != shown;
+            shown = &scene.file.episode;
+            parts.push(Part {
+                episode: begins.then(|| episode_name(shown)),
+                blocks: &scene.blocks,
+            });
+        }
+        work(&parts)
+    }
+
+    fn say(self, text: impl Into<String>) {
+        let mut notice = self.notice;
+        notice.set(Some(Notice {
+            text: text.into(),
+            undo: None,
+        }));
+    }
+
+    /* ── The typing area ── */
+
+    fn tell(self, message: serde_json::Value) {
+        if let Some(page) = *self.page.read() {
+            // Only fails when the window is gone
+            let _ = page.send(message);
+        }
+    }
+
+    /// Starts the typing area and listens to it for as long as the window is open.
+    pub async fn listen(self) {
+        let mut page = document::eval(include_str!("editor.js"));
+        let mut own = self.page;
+        own.set(Some(page));
+        loop {
+            match page.recv::<FromPage>().await {
+                Ok(message) => self.hear(message),
+                Err(dioxus::document::EvalError::Serialization(error)) => {
+                    eprintln!("wready-script: a message from the page can't be read: {error}");
+                }
+                Err(error) => {
+                    self.say(format!(
+                        "The typing area stopped ({error}). Close the window and open it again."
+                    ));
+                    return;
+                }
+            }
+        }
+    }
+
+    fn hear(self, message: FromPage) {
+        match message {
+            FromPage::Ready => {
+                let ids: Vec<String> = self
+                    .scenes
+                    .peek()
+                    .iter()
+                    .map(|s| s.file.id.clone())
+                    .collect();
+                self.load(&ids);
+                let place = self.at.peek().clone();
+                if let Some((id, _)) = place {
+                    self.tell(json!({ "go": { "id": id } }));
+                }
+            }
+            FromPage::Changed { id, lines } => {
+                self.edit(&id, |scene| scene.set_lines(lines));
+                self.save_soon(id, SAVE_DELAY);
+            }
+            FromPage::At { id, kind } => {
+                let mut at = self.at;
+                let elsewhere = at.peek().as_ref().is_none_or(|(before, _)| before != &id);
+                at.set(Some((id, kind)));
+                if elsewhere {
+                    self.remember_place();
+                }
+            }
+            FromPage::Paste(text) => {
+                let lines: Vec<Line> = blocks::parse(&text, From::Paste)
+                    .blocks
+                    .into_iter()
+                    .map(|block| Line {
+                        kind: block.kind,
+                        text: block.text,
+                        from: None,
+                    })
+                    .collect();
+                self.tell(json!({ "insert": lines }));
+            }
+            FromPage::Save => {
+                run(async move {
+                    self.save_all().await;
+                });
+            }
+            FromPage::Pdf => self.pdf(),
+            FromPage::Escape => {
+                let (mut moving, mut form) = (self.moving, self.form);
+                moving.set(None);
+                form.set(None);
+            }
+            FromPage::Focus => {
+                run(self.refresh());
+            }
+        }
+    }
+
+    /// Sends scenes to the typing area.
+    fn load(self, ids: &[String]) {
+        let load: Vec<_> = {
+            let scenes = self.scenes.peek();
+            let wanted = scenes.iter().filter(|scene| ids.contains(&scene.file.id));
+            wanted
+                .map(|scene| json!({ "id": scene.file.id, "lines": scene.lines() }))
+                .collect()
+        };
+        if !load.is_empty() {
+            self.tell(json!({ "load": load }));
+        }
+    }
+
+    fn remember_place(self) {
+        let view = self.view.peek().clone();
+        let id = self
+            .at
+            .peek()
+            .as_ref()
+            .map(|(id, _)| id.clone())
+            .unwrap_or_default();
+        let path = last_place_file();
+        // Losing this only means starting at the top next time
+        if let Some(folder) = path.parent() {
+            let _ = std::fs::create_dir_all(folder);
+        }
+        let _ = std::fs::write(path, format!("{view}\n{id}\n"));
+    }
+
+    pub fn show(self, view: String) {
+        let mut own = self.view;
+        own.set(view);
+        self.remember_place();
+        document::eval("scrollTo(0, 0)");
+    }
+
+    pub fn go(self, id: &str) {
+        self.tell(json!({ "go": { "id": id } }));
+    }
+
+    /* ── Saving ── */
+
+    fn edit<T>(self, id: &str, change: impl FnOnce(&mut Scene) -> T) -> Option<T> {
+        let mut scenes = self.scenes;
+        let mut scenes = scenes.write();
+        scenes
+            .iter_mut()
+            .find(|scene| scene.file.id == id)
+            .map(change)
+    }
+
+    fn save_soon(self, id: String, delay: Duration) {
+        let Some(edit) = self.edit(&id, |scene| {
+            scene.waiting = scene.conflict.is_none();
+            scene.edits += 1;
+            scene.edits
+        }) else {
+            return;
+        };
+        run(async move {
+            sleep(delay).await;
+            let still = |scene: &Scene| scene.file.id == id && scene.edits == edit;
+            let quiet = self.scenes.peek().iter().any(still);
+            if quiet {
+                self.save(id).await;
+            }
+        });
+    }
+
+    async fn save(self, id: String) {
+        let job = self.edit(&id, |scene| {
+            if scene.saving || scene.conflict.is_some() {
+                return None;
+            }
+            scene.waiting = false;
+            if !scene.unsaved() {
+                scene.error = None;
+                return None;
+            }
+            scene.saving = true;
+            Some((scene.file.raw.clone(), scene.body()))
+        });
+        let Some(Some((known, body))) = job else {
+            return;
+        };
+        let library = self.library.read().clone();
+        let file = id.clone();
+        let saved = spawn_blocking(move || library.save(&file, &known, &body)).await;
+        let again = self.edit(&id, |scene| {
+            scene.saving = false;
+            scene.error = None;
+            match saved {
+                Ok(Ok(Saved::Yes(raw))) => {
+                    scene.file.raw = raw;
+                    scene.unsaved().then_some(SAVE_DELAY)
+                }
+                Ok(Ok(Saved::ChangedElsewhere(raw))) => {
+                    scene.waiting = false;
+                    scene.conflict = Some(raw);
+                    None
+                }
+                Ok(Err(error)) => {
+                    scene.error = Some(format!("Not saved: {error}. wReady keeps trying."));
+                    Some(RETRY_DELAY)
+                }
+                Err(error) => {
+                    scene.error = Some(format!("Not saved: {error}. wReady keeps trying."));
+                    Some(RETRY_DELAY)
+                }
+            }
+        });
+        if let Some(Some(delay)) = again {
+            self.save_soon(id, delay);
+        }
+    }
+
+    /// Saves everything now. False when something can't be saved.
+    pub async fn save_all(self) -> bool {
+        // A second round for what was typed, or was already being saved, during the first
+        for _ in 0..3 {
+            while self.scenes.peek().iter().any(|scene| scene.saving) {
+                sleep(Duration::from_millis(10)).await;
+            }
+            let open: Vec<String> = self
+                .scenes
+                .peek()
+                .iter()
+                .filter(|scene| scene.waiting || scene.error.is_some() || scene.unsaved())
+                .map(|scene| scene.file.id.clone())
+                .collect();
+            for id in open {
+                self.save(id).await;
+            }
+        }
+        !self.scenes.peek().iter().any(Scene::busy)
+    }
+
+    /// Counts every change, to tell whether there is a new one.
+    pub fn edits(self) -> u64 {
+        self.scenes.peek().iter().map(|scene| scene.edits).sum()
+    }
+
+    /// Ends a conflict with the text in the window, or with the other version.
+    pub fn settle(self, id: String, keep_mine: bool) {
+        let library = self.library.read().clone();
+        run(async move {
+            // It may have changed again since the note appeared
+            let Ok(file) = library.read(&id) else {
+                return self.say("The other version can't be read. Nothing was changed.");
+            };
+            self.edit(&id, |scene| {
+                if keep_mine {
+                    scene.file.raw = file.raw;
+                    scene.conflict = None;
+                } else {
+                    scene.take(file);
+                }
+            });
+            if keep_mine {
+                self.save(id).await;
+            } else {
+                self.load(&[id]);
+            }
+        });
+    }
+
+    /* ── Changes to the files from elsewhere, such as the other computer ── */
+
+    /// Takes over what changed in the files. Scenes with unsaved words keep them.
+    async fn refresh(self) {
+        let before: Vec<(String, String)> = {
+            let scenes = self.scenes.peek();
+            scenes
+                .iter()
+                .map(|scene| (scene.file.id.clone(), scene.file.raw.clone()))
+                .collect()
+        };
+        let (library, project) = (self.library.read().clone(), self.project.read().clone());
+        let Ok(Ok(files)) = spawn_blocking(move || library.list(&project)).await else {
+            return; // Saving reports it when the files can't be reached
+        };
+        // Saved in the meantime: what was read may be older
+        let fresh = |scene: &Scene| {
+            before
+                .iter()
+                .any(|(id, raw)| *id == scene.file.id && *raw == scene.file.raw)
+        };
+        let differs = {
+            let scenes = self.scenes.peek();
+            scenes.len() != files.len() || scenes.iter().zip(&files).any(|(a, b)| a.file != *b)
+        };
+        if !differs {
+            return;
+        }
+
+        let mut load = Vec::new();
+        {
+            let mut scenes = self.scenes;
+            let mut scenes = scenes.write();
+            scenes.retain(|scene| {
+                scene.busy() || !fresh(scene) || files.iter().any(|file| file.id == scene.file.id)
+            });
+            for file in files {
+                match scenes.iter_mut().find(|scene| scene.file.id == file.id) {
+                    None => {
+                        load.push(file.id.clone());
+                        scenes.push(Scene::new(file));
+                    }
+                    Some(scene) if !fresh(scene) || scene.file == file => {}
+                    Some(scene) => {
+                        let text = |raw: &str| blocks::split_file(raw).1.to_string();
+                        if text(&file.raw) == text(&scene.file.raw) {
+                            scene.file = file;
+                        } else if scene.busy() {
+                            // Saving it will show the conflict
+                            scene.file = SceneFile {
+                                raw: scene.file.raw.clone(),
+                                ..file
+                            };
+                        } else {
+                            load.push(file.id.clone());
+                            scene.take(file);
+                        }
+                    }
+                }
+            }
+            scenes.sort_by(|a, b| (a.file.number, &a.file.id).cmp(&(b.file.number, &b.file.id)));
+        }
+        self.load(&load);
+    }
+
+    /* ── Adding, moving, naming and deleting scenes ── */
+
+    fn order(self) -> Order {
+        let scenes = self.scenes.peek();
+        scenes
+            .iter()
+            .map(|s| (s.file.id.clone(), s.file.episode.clone()))
+            .collect()
+    }
+
+    /// Changes the scene files with everything saved and up to date, and shows the result.
+    async fn reorganise<T: Send + 'static>(
+        self,
+        work: impl FnOnce(&Library, &str, Order) -> Result<T> + Send + 'static,
+    ) -> Option<T> {
+        let (mut form, mut moving, mut notice) = (self.form, self.moving, self.notice);
+        form.set(None);
+        moving.set(None);
+        notice.set(None);
+        if !self.save_all().await {
+            self.say("Nothing was changed, because some words aren't saved yet. Look at the message at the top right.");
+            return None;
+        }
+        self.refresh().await;
+        let (library, project, order) = (
+            self.library.read().clone(),
+            self.project.read().clone(),
+            self.order(),
+        );
+        let done = spawn_blocking(move || work(&library, &project, order)).await;
+        self.refresh().await;
+        match done {
+            Ok(Ok(done)) => Some(done),
+            Ok(Err(error)) => {
+                self.say(format!("That didn't work: {error:#}."));
+                None
+            }
+            Err(error) => {
+                self.say(format!("That didn't work: {error}."));
+                None
+            }
+        }
+    }
+
+    pub fn add_after(self, after: String, title: String, heading: String) {
+        run(async move {
+            let title = if title.trim().is_empty() {
+                "New scene".into()
+            } else {
+                title.trim().to_string()
+            };
+            let heading = match heading.trim() {
+                "" => "INT.".to_string(),
+                heading => heading.to_string(),
+            };
+            let added = self.reorganise(move |library, project, mut order| {
+                let index = order.iter().position(|(id, _)| *id == after);
+                let index = index.ok_or_else(|| anyhow::anyhow!("the scene before it is gone"))?;
+                let episode = order[index].1.clone();
+                let id = library.create(project, &episode, index as u32 + 2, &title, &heading)?;
+                order.insert(index + 1, (id.clone(), episode));
+                library.arrange(project, &order)?;
+                Ok(id)
+            });
+            if let Some(id) = added.await {
+                self.tell(json!({ "go": { "id": id, "end": true } }));
+            }
+        });
+    }
+
+    pub fn rename(self, id: String, title: String) {
+        let title = title.trim().to_string();
+        if title.is_empty() {
+            return;
+        }
+        run(async move {
+            self.reorganise(move |library, _, _| library.rename(&id, &title))
+                .await;
+        });
+    }
+
+    /// Puts a scene before another one, or at the end of an episode.
+    pub fn move_to(self, id: String, episode: String, before: Option<String>) {
+        run(async move {
+            let (scene, to) = (id.clone(), episode.clone());
+            let done = self.reorganise(move |library, project, order| {
+                let next = moved(order.clone(), &scene, &to, before.as_deref());
+                library.arrange(project, &next)?;
+                Ok(order)
+            });
+            let Some(order) = done.await else {
+                return;
+            };
+            let rows = self.rows();
+            let Some(row) = rows.iter().find(|row| row.id == id) else {
+                return;
+            };
+            let mut notice = self.notice;
+            notice.set(Some(Notice {
+                text: format!(
+                    "“{}” is now scene {}, in {}.",
+                    row.title,
+                    row.number,
+                    episode_name(&episode)
+                ),
+                undo: Some(Undo {
+                    order,
+                    restore: None,
+                    earlier: None,
+                }),
+            }));
+            let hidden = !self.view.peek().is_empty() && *self.view.peek() != episode;
+            if hidden {
+                self.show(episode);
+            }
+            self.go(&id);
+        });
+    }
+
+    pub fn delete(self, id: String) {
+        if self.scenes.peek().len() < 2 {
+            return self.say("This is the only scene, so it stays.");
+        }
+        let is_delete = |notice: &Notice| {
+            notice
+                .undo
+                .as_ref()
+                .is_some_and(|undo| undo.restore.is_some())
+        };
+        let earlier = self.notice.peek().clone().filter(is_delete).map(Box::new);
+        run(async move {
+            let title = self
+                .rows()
+                .into_iter()
+                .find(|row| row.id == id)
+                .map(|row| row.title);
+            let gone = id.clone();
+            let done = self.reorganise(move |library, project, order| {
+                let beats = library.beats_of(&gone);
+                library.delete(&gone)?;
+                let left: Order = order
+                    .iter()
+                    .filter(|(id, _)| *id != gone)
+                    .cloned()
+                    .collect();
+                library.arrange(project, &left)?;
+                Ok((order, beats))
+            });
+            let Some((order, beats)) = done.await else {
+                return;
+            };
+            let beats = match beats {
+                0 => String::new(),
+                1 => " One beat still belongs to it.".to_string(),
+                beats => format!(" {beats} beats still belong to it."),
+            };
+            let mut notice = self.notice;
+            notice.set(Some(Notice {
+                text: format!("“{}” is deleted.{beats}", title.unwrap_or_default()),
+                undo: Some(Undo {
+                    order,
+                    restore: Some(id),
+                    earlier,
+                }),
+            }));
+        });
+    }
+
+    pub fn undo(self, undo: Undo) {
+        run(async move {
+            let (restore, earlier) = (undo.restore.clone(), undo.earlier.clone());
+            let done = self.reorganise(move |library, project, now| {
+                if let Some(id) = &undo.restore {
+                    library.restore(id)?;
+                }
+                let gone = |id: &String| {
+                    Some(id) != undo.restore.as_ref() && !now.iter().any(|(other, _)| other == id)
+                };
+                let mut order = undo.order;
+                order.retain(|(id, _)| !gone(id));
+                // Scenes that appeared since, such as from the other computer
+                for (id, episode) in &now {
+                    if !order.iter().any(|(other, _)| other == id) {
+                        order = moved(order, id, episode, None);
+                    }
+                }
+                library.arrange(project, &order)
+            });
+            if done.await.is_none() {
+                return;
+            }
+            if let Some(id) = restore {
+                self.go(&id);
+            }
+            let mut notice = self.notice;
+            notice.set(earlier.map(|earlier| *earlier));
+        });
+    }
+
+    /* ── PDF ── */
+
+    /// Saves what is in view as a PDF in Downloads and opens it.
+    pub fn pdf(self) {
+        let title = self.title.read().clone();
+        let view = self.view.peek().clone();
+        let subtitle = if view.is_empty() {
+            "Whole series".to_string()
+        } else {
+            episode_name(&view)
+        };
+        let pages = self.with_parts(pages::lay_out);
+        run(async move {
+            let made = spawn_blocking(move || -> Result<PathBuf> {
+                let bytes = pages::pdf(&title, &subtitle, &pages)?;
+                let folder = home().join("Downloads");
+                std::fs::create_dir_all(&folder)?;
+                let path = free_name(&folder, &format!("{title} - {subtitle}").replace('/', "-"));
+                std::fs::write(&path, bytes)?;
+                Ok(path)
+            });
+            match made.await {
+                Ok(Ok(path)) => {
+                    let name = path.file_name().unwrap_or_default().to_string_lossy();
+                    self.say(format!("Saved in Downloads as “{name}”."));
+                    if let Ok(mut opened) =
+                        std::process::Command::new("xdg-open").arg(&path).spawn()
+                    {
+                        // Waiting for it keeps it from staying behind as a finished process
+                        spawn_blocking(move || opened.wait());
+                    }
+                }
+                Ok(Err(error)) => self.say(format!("The PDF wasn't made: {error:#}.")),
+                Err(error) => self.say(format!("The PDF wasn't made: {error}.")),
+            }
+        });
+    }
+}
+
+/// A file name that isn't taken: `Script.pdf`, then `Script (2).pdf`.
+fn free_name(folder: &std::path::Path, name: &str) -> PathBuf {
+    let first = folder.join(format!("{name}.pdf"));
+    if !first.exists() {
+        return first;
+    }
+    let numbered = (2..).map(|number| folder.join(format!("{name} ({number}).pdf")));
+    numbered
+        .into_iter()
+        .find(|path| !path.exists())
+        .unwrap_or(first)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_scene_goes_before_another_or_to_the_end_of_an_episode() {
+        let order: Order = [("a", "1"), ("b", "1"), ("c", "2"), ("d", "2")]
+            .map(|(id, episode)| (id.to_string(), episode.to_string()))
+            .to_vec();
+        let ids = |order: Order| {
+            order
+                .into_iter()
+                .map(|(id, ep)| id + &ep)
+                .collect::<Vec<_>>()
+                .join(" ")
+        };
+        assert_eq!(
+            ids(moved(order.clone(), "d", "1", Some("b"))),
+            "a1 d1 b1 c2"
+        );
+        assert_eq!(ids(moved(order.clone(), "a", "1", None)), "b1 a1 c2 d2");
+        assert_eq!(ids(moved(order.clone(), "a", "2", None)), "b1 c2 d2 a2");
+        assert_eq!(ids(moved(order, "c", "2", Some("d"))), "a1 b1 c2 d2");
+    }
+}
