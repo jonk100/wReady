@@ -68,7 +68,8 @@
 [ ] - threads: write descriptions for the six threads that have none (finchley-characterization, institution-absurdity, institution-records, institution-surveillance, john-survival, ringo-thread)
 [ ] - character stats on the website: count names exactly ("john" also counts Glyn Johns, "george" also counts George Martin)
 [ ] - script editor: remove the browser version (/write) once the desktop app has proved itself
-[ ] - script editor: install the desktop app on the laptop (scripts/install-script-editor --to laptop)
+[x] - script editor: install the desktop app on the laptop (scripts/install-script-editor --to laptop)
+[ ] - scene "A Cold, Hard Place" (Twickenham, in the HerMajestysDispleasure repo only): Jon to choose whether it stays out
 [ ] - scene pages: lines with *italics* show their a-/d- codes
 [ ] - implement beat timeline visualization
 [ ] - add character relationship diagrams
