@@ -3,8 +3,8 @@
 use dioxus::prelude::*;
 
 use crate::blocks::Kind;
-use crate::insight::{Place, Speaker, ThreadHere};
-use crate::state::{App, Form, Health, Row, episode_name};
+use crate::insight::{Effect, Moment, Place, Speaker, ThreadHere};
+use crate::state::{App, Form, Health, Mark, Marking, Row, episode_name};
 
 const KINDS: [(Kind, &str, &str); 6] = [
     (Kind::Scene, "scene", "Scene"),
@@ -279,6 +279,17 @@ fn focus(event: Event<MountedData>) {
     });
 }
 
+/// Scrolls just far enough to see all of it.
+fn show(event: Event<MountedData>) {
+    spawn(async move {
+        let options = ScrollToOptions {
+            vertical: ScrollLogicalPosition::Nearest,
+            ..Default::default()
+        };
+        let _ = event.scroll_to_with_options(options).await;
+    });
+}
+
 #[component]
 fn Rename(row: Row) -> Element {
     let app = use_context::<App>();
@@ -353,6 +364,18 @@ fn Beside() -> Element {
         .iter()
         .filter(|(other, _)| Some(other) != name.as_ref());
     let others: Vec<_> = others.cloned().collect();
+    let mut form = app.marking;
+    let here = app.at.read().as_ref().map(|at| at.id.clone());
+    let scene = here.clone();
+    let marking = form
+        .read()
+        .clone()
+        .filter(|marking| marking.thread.is_none() && Some(&marking.scene) == here.as_ref());
+    let open: Vec<String> = insight
+        .waiting
+        .iter()
+        .map(|thread| thread.id.clone())
+        .collect();
     rsx! {
         aside { class: "beside", aria_label: "About this place in the script",
             if let Some(speaker) = insight.speaker.clone() {
@@ -367,16 +390,26 @@ fn Beside() -> Element {
                     }
                 }
             }
-            if !insight.threads.is_empty() {
+            if let Some(scene) = scene {
                 h2 { "Threads in this scene" }
                 for thread in insight.threads.iter() {
-                    ThreadNote { key: "{thread.id}", thread: thread.clone() }
+                    ThreadNote { key: "{thread.id}", thread: thread.clone(), scene: scene.clone() }
+                }
+                if let Some(marking) = marking {
+                    MarkForm { key: "{form_key(&marking)}", marking, speaker: insight.speaker.clone(), open }
+                } else {
+                    button {
+                        r#type: "button",
+                        class: "mark",
+                        onclick: move |_| form.set(Some(Marking { scene: scene.clone(), thread: None, was: None })),
+                        "Add a thread"
+                    }
                 }
             }
             if let (Some(name), false) = (name, insight.waiting.is_empty()) {
                 h2 { "Other open threads for {name}" }
                 for thread in insight.waiting.iter() {
-                    ThreadNote { key: "{thread.id}", thread: thread.clone() }
+                    ThreadNote { key: "{thread.id}", thread: thread.clone(), scene: here.clone().unwrap_or_default() }
                 }
             }
             for file in app.notes.read().problems.iter() {
@@ -454,8 +487,141 @@ fn Way(
     }
 }
 
+/// Another form for each thing to mark, so nothing stays from the one before.
+fn form_key(marking: &Marking) -> String {
+    let was = marking.was.as_ref();
+    let was = was.map(|was| format!("{} {} {}", was.effect.code(), was.beat, was.note));
+    format!("{:?} {was:?}", marking.thread)
+}
+
+/// Says what the scene does to a thread.
 #[component]
-fn ThreadNote(thread: ThreadHere) -> Element {
+fn MarkForm(marking: Marking, speaker: Option<Speaker>, open: Vec<String>) -> Element {
+    let app = use_context::<App>();
+    let mut chosen = use_signal(|| marking.thread.clone().unwrap_or_default());
+    let notes = app.notes.read();
+    let title = |id: &str| {
+        let thread = notes.threads.iter().find(|thread| thread.id == id);
+        thread
+            .map(|thread| thread.title.clone())
+            .unwrap_or_default()
+    };
+    let mut threads: Vec<(String, String)> = notes
+        .threads
+        .iter()
+        .map(|t| (t.id.clone(), t.title.clone()))
+        .collect();
+    threads.sort_by_key(|(_, title)| title.to_lowercase());
+    let (mine, rest): (Vec<_>, Vec<_>) = threads.into_iter().partition(|(id, _)| open.contains(id));
+    let new = chosen.read().as_str() == "new";
+    let was = marking.was.clone();
+    let effect = match &was {
+        Some(was) => was.effect,
+        None if new => Effect::Opens,
+        None => Effect::Advances,
+    };
+    let name = speaker
+        .as_ref()
+        .map(|speaker| speaker.name.clone())
+        .unwrap_or_default();
+    let known = marking.thread.clone().map(|id| (title(&id), id));
+    let chosen_already = known.is_some();
+    let gone = known.zip(was.clone());
+    let submit = move |event: Event<FormData>| {
+        event.prevent_default();
+        let title = typed(&event, "title").trim().to_string();
+        let mark = match chosen.read().as_str() {
+            "" => return,
+            "new" if title.is_empty() => return,
+            "new" => Mark::New(
+                title,
+                speaker.as_ref().and_then(|speaker| speaker.file.clone()),
+            ),
+            id => Mark::Known(id.to_string()),
+        };
+        let code = typed(&event, "effect");
+        let effect = Effect::ALL.into_iter().find(|effect| effect.code() == code);
+        let now = Moment {
+            scene: marking.scene.clone(),
+            effect: effect.unwrap_or(Effect::Advances),
+            beat: marking
+                .was
+                .as_ref()
+                .map(|was| was.beat.clone())
+                .unwrap_or_default(),
+            note: typed(&event, "note")
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" "),
+        };
+        app.mark(mark, marking.was.clone(), now);
+    };
+    rsx! {
+        form { class: "mark-form", onsubmit: submit, onmounted: show,
+            if !chosen_already {
+                label {
+                    "Thread"
+                    select { name: "thread", onmounted: focus, onchange: move |event| chosen.set(event.value()),
+                        option { value: "", "Choose one" }
+                        option { value: "new", "A new thread…" }
+                        if !mine.is_empty() {
+                            optgroup { label: "Open for {name}",
+                                for (id , title) in mine {
+                                    option { key: "{id}", value: "{id}", "{title}" }
+                                }
+                            }
+                        }
+                        optgroup { label: "Threads",
+                            for (id , title) in rest {
+                                option { key: "{id}", value: "{id}", "{title}" }
+                            }
+                        }
+                    }
+                }
+            }
+            if new {
+                label {
+                    "Name of the new thread"
+                    input { name: "title", onmounted: focus }
+                }
+            }
+            label {
+                "In this scene it"
+                select { key: "{new}", name: "effect", onmounted: move |event| if chosen_already { focus(event) },
+                    for option in Effect::ALL {
+                        option { value: option.code(), selected: option == effect, "{option.name()}" }
+                    }
+                }
+            }
+            label {
+                "Note (optional)"
+                textarea { name: "note", rows: 3, initial_value: was.map(|was| was.note).unwrap_or_default() }
+            }
+            div {
+                button { r#type: "submit", if gone.is_some() { "Save" } else { "Add" } }
+                button { r#type: "button", onclick: move |_| app.stop_marking(), "Cancel" }
+                if let Some(((title , id) , was)) = gone {
+                    button { r#type: "button", class: "mark-remove", onclick: move |_| app.remove_mark(id.clone(), title.clone(), was.clone()), "Remove" }
+                }
+            }
+        }
+    }
+}
+
+#[component]
+fn ThreadNote(thread: ThreadHere, scene: String) -> Element {
+    let mut form = use_context::<App>().marking;
+    let marking = form
+        .read()
+        .clone()
+        .filter(|marking| marking.thread.as_ref() == Some(&thread.id) && marking.scene == scene);
+    let changing = marking.as_ref().and_then(|marking| marking.was.clone());
+    let adding = marking.clone().filter(|marking| marking.was.is_none());
+    let id = thread.id.clone();
+    let mark = move |was: Option<Moment>| {
+        let (scene, thread) = (scene.clone(), Some(id.clone()));
+        form.set(Some(Marking { scene, thread, was }));
+    };
     let effects: Vec<&str> = thread.effects.iter().map(|effect| effect.name()).collect();
     let effects = effects.join(", ");
     let last = if thread.closes {
@@ -474,12 +640,20 @@ fn ThreadNote(thread: ThreadHere) -> Element {
             if !thread.description.is_empty() {
                 p { "{thread.description}" }
             }
-            for (beat , note) in thread.beats.iter() {
+            for moment in thread.moments.iter().cloned() {
+                if let Some(marking) = marking.clone().filter(|_| changing.as_ref() == Some(&moment)) {
+                    MarkForm { key: "{form_key(&marking)}", marking, speaker: None, open: Vec::new() }
+                } else {
                 p {
-                    strong { "{beat}" }
-                    if !note.is_empty() {
-                        ": {note}"
+                    strong {
+                        if moment.beat.is_empty() { "{moment.effect.name()}" } else { "{moment.beat} ({moment.effect.name()})" }
                     }
+                    if !moment.note.is_empty() {
+                        ": {moment.note}"
+                    }
+                    " "
+                    button { r#type: "button", onclick: { let mut mark = mark.clone(); move |_| mark(Some(moment.clone())) }, "Change" }
+                }
                 }
             }
             if !thread.payoff.is_empty() {
@@ -491,6 +665,13 @@ fn ThreadNote(thread: ThreadHere) -> Element {
         }
         p { class: "thread-way",
             Way { before: thread.before.clone(), after: thread.after.clone(), first: "Starts here", last }
+            if thread.moments.is_empty() && adding.is_none() {
+                " · "
+                button { r#type: "button", onclick: { let mut mark = mark.clone(); move |_| mark(None) }, "add to this scene" }
+            }
+        }
+        if let Some(marking) = adding {
+            MarkForm { key: "{form_key(&marking)}", marking, speaker: None, open: Vec::new() }
         }
     }
 }

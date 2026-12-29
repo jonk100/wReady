@@ -45,7 +45,7 @@ impl Names {
 pub struct Thread {
     #[serde(skip)]
     pub id: String,
-    title: String,
+    pub title: String,
     #[serde(default)]
     description: String,
     /// What the thread is meant to lead to.
@@ -53,18 +53,18 @@ pub struct Thread {
     payoff: String,
     #[serde(default)]
     characters: Vec<String>,
-    scenes: Vec<Moment>,
+    pub scenes: Vec<Moment>,
 }
 
 /// What one scene does to a thread.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
-struct Moment {
-    scene: String,
-    effect: Effect,
+pub struct Moment {
+    pub scene: String,
+    pub effect: Effect,
     #[serde(default)]
-    beat: String,
+    pub beat: String,
     #[serde(default)]
-    note: String,
+    pub note: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -78,6 +78,27 @@ pub enum Effect {
     Dormant,
 }
 impl Effect {
+    pub const ALL: [Effect; 6] = [
+        Effect::Setup,
+        Effect::Opens,
+        Effect::Advances,
+        Effect::Closes,
+        Effect::Reopens,
+        Effect::Dormant,
+    ];
+
+    /// How the thread's file says it.
+    pub fn code(self) -> &'static str {
+        match self {
+            Effect::Setup => "setup",
+            Effect::Opens => "opens",
+            Effect::Advances => "advances",
+            Effect::Closes => "closes",
+            Effect::Reopens => "reopens",
+            Effect::Dormant => "dormant",
+        }
+    }
+
     pub fn name(self) -> &'static str {
         match self {
             Effect::Setup => "sets up",
@@ -127,6 +148,8 @@ pub struct Insight {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Speaker {
     pub name: String,
+    /// The character's file, if there is one.
+    pub file: Option<String>,
     pub scene: usize,
     pub series: usize,
     /// Lines in each episode, and whether it is this one.
@@ -146,8 +169,8 @@ pub struct ThreadHere {
     pub description: String,
     pub payoff: String,
     pub effects: Vec<Effect>,
-    /// The beats of this scene that touch it, each with its note.
-    pub beats: Vec<(String, String)>,
+    /// What this scene does to it.
+    pub moments: Vec<Moment>,
     pub before: Option<Place>,
     pub after: Option<Place>,
     /// Some scene closes it.
@@ -314,6 +337,7 @@ pub fn look(scenes: &[SceneLines], notes: &Notes, id: &str, line: usize) -> Insi
         company.truncate(3);
         Speaker {
             name: voices.voices[who].1.clone(),
+            file: voices.voices[who].0.clone(),
             scene: lines(here, who),
             series,
             episodes,
@@ -361,7 +385,7 @@ pub fn look(scenes: &[SceneLines], notes: &Notes, id: &str, line: usize) -> Insi
             description: thread.description.clone(),
             payoff: thread.payoff.clone(),
             effects,
-            beats: now().map(|m| (m.beat.clone(), m.note.clone())).collect(),
+            moments: now().cloned().collect(),
             before: touched.range(..here).next_back().copied().map(place),
             after: touched.range(here + 1..).next().copied().map(place),
             closes: moments.iter().any(|(_, m)| m.effect == Effect::Closes),
@@ -517,7 +541,13 @@ mod tests {
             (doubt.title.as_str(), &doubt.effects[..]),
             ("Doubt", &[Effect::Opens][..])
         );
-        assert_eq!(doubt.beats, [("First".to_string(), "Why".to_string())]);
+        assert_eq!(
+            (
+                doubt.moments[0].beat.as_str(),
+                doubt.moments[0].note.as_str()
+            ),
+            ("First", "Why")
+        );
         assert_eq!(
             (doubt.before.is_none(), doubt.after.as_ref().unwrap().number),
             (true, 3)

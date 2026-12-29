@@ -35,15 +35,16 @@ Open **wReady Script** from the app menu. It opens where you left off, as one co
   - the character you are writing dialogue for: their lines in this scene, in each episode and in the series, the scenes before and after this one where they speak, and who they share the most scenes with. Each time a character speaks counts as one line. `(V.O.)` and `(CONT'D)` don't matter, and the names come from `dialogue_name` and `name` in `src/content/characters/`;
   - everyone else's lines in the scene;
   - the threads the scene touches, and the character's other open threads, with the scenes before and after this one that touch each of them. Click a thread to read its notes, or a scene number to go there.
+  - what the scene does to a thread can be set here: **Add a thread** (an existing one or a new one), **add to this scene** on an open thread, and **Change** inside a thread, which also has **Remove**. Escape closes the form and puts the cursor back in the script. A removal can be undone with the button in the message.
 
   The panel needs a window at least 1350 pixels wide.
 - **PDF** (Ctrl+P) saves what is in view in Downloads and opens it: US Letter, a title page, page numbers, `(MORE)` and `(CONT'D)`, and `*italics*` and `**bold**`. The page count in the bar is the PDF's.
-- The first change to a scene each day keeps the earlier version in `.backups/scenes/<date>/`.
+- The first change to a scene each day keeps the earlier version in `.backups/scenes/<date>/`. Threads are kept the same way in `.backups/threads/<date>/`.
 - When a scene file changes elsewhere, such as on the other computer, the window shows the new text as soon as you return to it. If you both changed the same scene, it asks which version to keep.
 
 Install or update it with `scripts/install-script-editor`, or `scripts/install-script-editor --to laptop` for another computer. It needs Rust to build and `webkit2gtk4.1` to run. It reads the wReady folder in `~/Projects`, or the one in `WREADY_DIR`.
 
-Each thread is a file in `src/content/threads/<project>/`. Its `scenes` list says what a scene does to it: `setup`, `opens`, `advances`, `closes`, `reopens` or `dormant`, with the name of the beat and a note. Edits to these files show in the panel when you return to the window.
+Each thread is a file in `src/content/threads/<project>/`. Its `scenes` list says what a scene does to it: `setup`, `opens`, `advances`, `closes`, `reopens` or `dormant`, with the name of the beat and a note. A thread's title, description and payoff are written in its file. Edits to these files show in the panel when you return to the window.
 
 The code is in `script-editor/`: Rust with Dioxus, except the typing area in `src/editor.js`. Run its tests there with `cargo test`.
 

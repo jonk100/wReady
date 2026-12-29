@@ -13,8 +13,9 @@ use tokio::time::sleep;
 
 use crate::blocks::{self, Block, From, Kind, Source};
 use crate::files::{Library, Order, Saved, SceneFile};
-use crate::insight::{self, Insight, Notes, SceneLines};
+use crate::insight::{self, Insight, Moment, Notes, SceneLines};
 use crate::pages::{self, Part};
+use crate::threads::Change;
 
 const SAVE_DELAY: Duration = Duration::from_millis(700);
 const RETRY_DELAY: Duration = Duration::from_secs(4);
@@ -148,14 +149,42 @@ pub struct Notice {
     pub undo: Option<Undo>,
 }
 
+#[derive(Clone, PartialEq)]
+pub enum Undo {
+    Scenes(EarlierOrder),
+    /// A thread's file as it was, and as it was left.
+    Thread {
+        id: String,
+        back: String,
+        known: String,
+    },
+}
+
 /// How to go back to an earlier order of the scenes.
 #[derive(Clone, PartialEq)]
-pub struct Undo {
+pub struct EarlierOrder {
     order: Order,
     /// A deleted scene to bring back.
     restore: Option<String>,
     /// The message of the delete before this one, to show again after undoing this one.
     earlier: Option<Box<Notice>>,
+}
+
+/// The form that says what a scene does to a thread.
+#[derive(Clone, PartialEq)]
+pub struct Marking {
+    pub scene: String,
+    /// The thread, when it is already chosen.
+    pub thread: Option<String>,
+    /// What to change, or nothing to add something new.
+    pub was: Option<Moment>,
+}
+
+/// Which thread to mark.
+pub enum Mark {
+    Known(String),
+    /// A new one with this title, for the character with this file.
+    New(String, Option<String>),
 }
 
 /// A small form in the script.
@@ -187,6 +216,7 @@ pub struct App {
     pub form: Signal<Option<Form>>,
     /// The scene that is being moved.
     pub moving: Signal<Option<String>>,
+    pub marking: Signal<Option<Marking>>,
 }
 
 /// Runs work that belongs to the window. Work started with `spawn` ends when the button or
@@ -278,6 +308,7 @@ impl App {
             notice: Signal::new(None),
             form: Signal::new(None),
             moving: Signal::new(None),
+            marking: Signal::new(None),
         })
     }
 
@@ -441,6 +472,7 @@ impl App {
                 let (mut moving, mut form) = (self.moving, self.form);
                 moving.set(None);
                 form.set(None);
+                self.stop_marking();
             }
         }
     }
@@ -811,11 +843,11 @@ impl App {
                     row.number,
                     episode_name(&episode)
                 ),
-                undo: Some(Undo {
+                undo: Some(Undo::Scenes(EarlierOrder {
                     order,
                     restore: None,
                     earlier: None,
-                }),
+                })),
             }));
             self.visit(&id);
         });
@@ -825,12 +857,7 @@ impl App {
         if self.scenes.peek().len() < 2 {
             return self.say("This is the only scene, so it stays.");
         }
-        let is_delete = |notice: &Notice| {
-            notice
-                .undo
-                .as_ref()
-                .is_some_and(|undo| undo.restore.is_some())
-        };
+        let is_delete = |notice: &Notice| matches!(&notice.undo, Some(Undo::Scenes(undo)) if undo.restore.is_some());
         let earlier = self.notice.peek().clone().filter(is_delete).map(Box::new);
         run(async move {
             let title = self
@@ -861,16 +888,28 @@ impl App {
             let mut notice = self.notice;
             notice.set(Some(Notice {
                 text: format!("“{}” is deleted.{beats}", title.unwrap_or_default()),
-                undo: Some(Undo {
+                undo: Some(Undo::Scenes(EarlierOrder {
                     order,
                     restore: Some(id),
                     earlier,
-                }),
+                })),
             }));
         });
     }
 
     pub fn undo(self, undo: Undo) {
+        match undo {
+            Undo::Scenes(undo) => self.undo_order(undo),
+            Undo::Thread { id, back, known } => run(async move {
+                let mut notice = self.notice;
+                notice.set(None);
+                self.change_threads(move |library, _| library.unmark(&id, &known, &back))
+                    .await;
+            }),
+        }
+    }
+
+    fn undo_order(self, undo: EarlierOrder) {
         run(async move {
             let (restore, earlier) = (undo.restore.clone(), undo.earlier.clone());
             let done = self.reorganise(move |library, project, now| {
@@ -899,6 +938,78 @@ impl App {
             let mut notice = self.notice;
             notice.set(earlier.map(|earlier| *earlier));
         });
+    }
+
+    /* ── Threads ── */
+
+    /// Changes thread files and shows the result.
+    async fn change_threads<T: Send + 'static>(
+        self,
+        work: impl FnOnce(&Library, &str) -> Result<T> + Send + 'static,
+    ) -> Option<T> {
+        let (library, project) = (self.library.read().clone(), self.project.read().clone());
+        let done = spawn_blocking(move || {
+            let done = work(&library, &project);
+            (done, library.notes(&project))
+        });
+        let error = match done.await {
+            Ok((done, now)) => {
+                let mut notes = self.notes;
+                notes.set(now);
+                match done {
+                    Ok(done) => return Some(done),
+                    Err(error) => format!("{error:#}"),
+                }
+            }
+            Err(error) => error.to_string(),
+        };
+        self.say(format!("The thread wasn't changed: {error}."));
+        None
+    }
+
+    /// Says what a scene does to a thread, in place of what it did before, if anything.
+    pub fn mark(self, mark: Mark, was: Option<Moment>, now: Moment) {
+        run(async move {
+            let done = self.change_threads(move |library, project| match (mark, was) {
+                (Mark::New(title, character), _) => {
+                    library.new_thread(project, &title, character.as_deref(), now)
+                }
+                (Mark::Known(id), Some(was)) => {
+                    library.mark(&id, &Change::Replace(was, now)).map(|_| ())
+                }
+                (Mark::Known(id), None) => library.mark(&id, &Change::Add(now)).map(|_| ()),
+            });
+            if done.await.is_some() {
+                self.stop_marking();
+            }
+        });
+    }
+
+    pub fn remove_mark(self, id: String, title: String, was: Moment) {
+        run(async move {
+            let thread = id.clone();
+            let done = self
+                .change_threads(move |library, _| library.mark(&thread, &Change::Remove(was)))
+                .await;
+            let Some((back, known)) = done else {
+                return;
+            };
+            self.stop_marking();
+            let mut notice = self.notice;
+            notice.set(Some(Notice {
+                text: format!("Removed from “{title}”."),
+                undo: Some(Undo::Thread { id, back, known }),
+            }));
+        });
+    }
+
+    /// Closes the form and puts the cursor back in the script.
+    pub fn stop_marking(self) {
+        let mut marking = self.marking;
+        if marking.peek().is_some() {
+            marking.set(None);
+            self.tell(json!({ "resume": true }));
+        }
     }
 
     /* ── PDF ── */

@@ -166,6 +166,15 @@ button { padding: 0.25rem 0.5rem; border: 0; border-radius: 3px; background: non
 .thread-effect { color: var(--accent); }
 .thread p { padding-left: 1rem; }
 .beside .thread-way { margin-top: 0; padding-left: 1rem; }
+.beside .mark { margin-top: 0.75rem; }
+.mark-form { display: grid; gap: 0.625rem; margin-top: 0.75rem; padding: 0.75rem; border-radius: 4px; background: var(--bg-hover); }
+.mark-form strong { color: var(--text-bright); }
+.mark-form :is(input, select, textarea) { display: block; box-sizing: border-box; width: 100%; margin-top: 0.125rem; padding: 0.375rem; border: 1px solid #77745f; border-radius: 3px; background: var(--bg); color: var(--text); font: inherit; resize: vertical; }
+.mark-form select { appearance: none; padding-right: 1.5rem; background: var(--bg) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6'%3E%3Cpath d='M1 1l4 4 4-4' fill='none' stroke='%23c9c6b4' stroke-width='1.5'/%3E%3C/svg%3E") no-repeat right 0.5rem center; }
+.mark-form div { display: flex; gap: 0.5rem; }
+.beside .mark-form button { padding: 0.25rem 0.625rem; border: 1px solid var(--line); text-decoration: none; }
+.beside .mark-form button[type="submit"] { border-color: var(--accent); background: var(--accent); color: #1b1604; }
+.mark-form .mark-remove { margin-left: auto; }
 .beside-problem { color: #ff9d8a; }
 
 /* ── Messages ── */

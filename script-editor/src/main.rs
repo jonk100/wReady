@@ -10,6 +10,7 @@ mod files;
 mod insight;
 mod pages;
 mod state;
+mod threads;
 mod view;
 mod window;
 

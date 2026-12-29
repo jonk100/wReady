@@ -305,7 +305,7 @@ document.addEventListener("keydown", (event) => {
     return;
   }
   if (key === "escape") tell("escape");
-  if (event.target.closest?.("input")) return;
+  if (event.target.closest?.("input, select, textarea")) return;
   if (command && (key === "z" || key === "y")) {
     event.preventDefault();
     if (key === "y" || event.shiftKey) travel(redoStack, undoStack);
@@ -396,11 +396,13 @@ for (const type of ["dragover", "drop"]) document.addEventListener(type, (event)
 /* ── The bar and the scene list ── */
 
 let reported = "";
+let last = null; // where the cursor was, to go back to after using a form
 /** Tells Rust where the cursor is, for the bar, the scene list and the panel beside the page. */
 function report() {
   const scene = sceneOf(getSelection().anchorNode);
   const range = scene && selected(scene);
   if (!range) return;
+  last = { id: scene.id, ...range };
   const { line } = range.start;
   const kind = scene.lines[line]?.kind ?? "action";
   const place = `${kind} ${line} ${scene.id}`;
@@ -414,7 +416,7 @@ document.addEventListener("selectionchange", report);
 
 const kindButton = (event) => event.target.closest?.("[data-kind]");
 document.addEventListener("mousedown", (event) => {
-  if (kindButton(event) || event.target.closest?.(".beside")) event.preventDefault(); // keeps the cursor in the script
+  if (kindButton(event) || (event.target.closest?.(".beside") && !event.target.closest("form"))) event.preventDefault(); // keeps the cursor in the script
 });
 document.addEventListener("click", (event) => {
   const button = kindButton(event);
@@ -461,6 +463,11 @@ while (true) {
   const message = await dioxus.recv();
   if (message.load) for (const { id, lines } of message.load) await load(id, lines);
   if (message.insert) insert(message.insert);
+  if (message.resume && last) {
+    const scene = scenes.get(last.id);
+    const fits = ({ line }) => line < scene.lines.length;
+    if (scene && usable(scene) && fits(last.start) && fits(last.end)) select(scene, last.start, last.end);
+  }
   if (message.go) {
     const { id, end } = message.go;
     await areaOf(id);

@@ -12,7 +12,8 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use anyhow::{Context, Result};
 
 use crate::blocks::{field, heading_facts, quoted, set_field, split_file, sync_heading};
-use crate::insight::{Notes, Person, Thread};
+use crate::insight::{Moment, Notes, Person};
+use crate::threads::{self, Change};
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct SceneFile {
@@ -174,18 +175,21 @@ impl Library {
         if next == current {
             return Ok(());
         }
-        let backup = self
-            .0
-            .join(".backups/scenes")
-            .join(today())
-            .join(format!("{id}.mdx"));
+        self.back_up("scenes", &format!("{id}.mdx"), current)?;
+        Ok(replace_file(&self.file(id), next)?)
+    }
+
+    /// Keeps the first version of the day of a file in `src/content/<kind>`.
+    fn back_up(&self, kind: &str, name: &str, current: &str) -> Result<()> {
+        let folder = self.0.join(".backups").join(kind).join(today());
+        let backup = folder.join(name);
         fs::create_dir_all(backup.parent().unwrap_or(&self.0))?;
         match fs::File::create_new(&backup) {
             Ok(mut file) => file.write_all(current.as_bytes())?,
             Err(error) if error.kind() == ErrorKind::AlreadyExists => {}
             Err(error) => return Err(error.into()),
         }
-        Ok(replace_file(&self.file(id), next)?)
+        Ok(())
     }
 
     /// Saves a scene's text. `known` is the file as the editor last saw it. Changes from
@@ -305,7 +309,7 @@ impl Library {
             }
         }
         for (id, front) in self.fronts("threads", project, &mut notes.problems) {
-            match serde_saphyr::from_str::<Thread>(&front) {
+            match threads::read(&front) {
                 Ok(mut thread) => {
                     thread.id = id;
                     notes.threads.push(thread);
@@ -314,6 +318,67 @@ impl Library {
             }
         }
         notes
+    }
+
+    /// Changes what scenes do to a thread. Returns its file before and after.
+    pub fn mark(&self, thread: &str, change: &Change) -> Result<(String, String)> {
+        let _lock = self.lock();
+        let (name, current) = self.thread(thread)?;
+        let next = threads::edit(&current, change)?;
+        self.write_thread(&name, &current, &next)?;
+        Ok((current, next))
+    }
+
+    /// Puts a thread's file back, unless it was changed again since.
+    pub fn unmark(&self, thread: &str, known: &str, back: &str) -> Result<()> {
+        let _lock = self.lock();
+        let (name, current) = self.thread(thread)?;
+        anyhow::ensure!(current == known, "the thread was changed again since");
+        self.write_thread(&name, &current, back)
+    }
+
+    /// Creates a thread's file with its first scene.
+    pub fn new_thread(
+        &self,
+        project: &str,
+        title: &str,
+        character: Option<&str>,
+        moment: Moment,
+    ) -> Result<()> {
+        let _lock = self.lock();
+        let raw = threads::create(project, title, character);
+        let raw = threads::edit(&raw, &Change::Add(moment))?;
+        let folder = self.0.join("src/content/threads").join(project);
+        fs::create_dir_all(&folder)?;
+        let path = folder.join(format!("{}.md", slug(title)));
+        let mut file = match fs::File::create_new(path) {
+            Err(error) if error.kind() == ErrorKind::AlreadyExists => {
+                anyhow::bail!("there is a thread with this name already")
+            }
+            file => file?,
+        };
+        Ok(file.write_all(raw.as_bytes())?)
+    }
+
+    /// The name and the text of a thread's file.
+    fn thread(&self, id: &str) -> Result<(String, String)> {
+        ["md", "mdx"]
+            .iter()
+            .find_map(|end| {
+                let name = format!("{id}.{end}");
+                let raw =
+                    fs::read_to_string(self.0.join("src/content/threads").join(&name)).ok()?;
+                Some((name, raw.replace("\r\n", "\n")))
+            })
+            .context("the thread's file can't be read")
+    }
+
+    fn write_thread(&self, name: &str, current: &str, next: &str) -> Result<()> {
+        self.back_up("threads", name, current)?;
+        Ok(replace_file(
+            &self.0.join("src/content/threads").join(name),
+            next,
+        )?)
     }
 
     /// The facts at the top of every file in a folder of `src/content`, by the file's id.
@@ -339,8 +404,7 @@ impl Library {
                     Ok(raw) => {
                         // Some of the older files have Windows line endings
                         let raw = raw.replace("\r\n", "\n");
-                        let front = split_file(&raw).0.trim();
-                        found.push((id, front.trim_matches('-').to_string()));
+                        found.push((id, threads::facts(&raw).to_string()));
                     }
                     Err(_) => problems.push(format!("{kind}/{id}")),
                 }
@@ -371,6 +435,7 @@ impl Library {
 pub mod tests {
     use super::*;
     use crate::blocks::{From, Kind, parse, write};
+    use crate::insight::Effect;
 
     /// A wReady folder of its own with three scenes in two episodes. Gone when dropped.
     pub struct Sample(pub PathBuf);
@@ -441,6 +506,41 @@ pub mod tests {
         let now = library.read(&scene.id).unwrap();
         assert_eq!(now.number, 2);
         assert!(now.raw.ends_with("\na-Two.\n"));
+    }
+
+    #[test]
+    fn a_marked_thread_is_kept_and_can_be_put_back() {
+        let (root, library) = sample("thread");
+        let moment = Moment {
+            scene: "show/episode-1/s1-shed".into(),
+            effect: Effect::Opens,
+            beat: String::new(),
+            note: "Why".into(),
+        };
+        let new = |title| library.new_thread("show", title, None, moment.clone());
+        new("Doubt & fear").unwrap();
+        assert!(new("Doubt, fear").is_err());
+        let threads = library.notes("show").threads;
+        assert_eq!(
+            (threads[0].id.as_str(), threads[0].title.as_str()),
+            ("show/doubt-fear", "Doubt & fear")
+        );
+        assert_eq!(threads[0].scenes, std::slice::from_ref(&moment));
+
+        let (before, after) = library
+            .mark("show/doubt-fear", &Change::Remove(moment))
+            .unwrap();
+        assert!(library.notes("show").threads[0].scenes.is_empty());
+        assert!(
+            root.0
+                .join(".backups/threads")
+                .join(today())
+                .join("show/doubt-fear.md")
+                .exists()
+        );
+        assert!(library.unmark("show/doubt-fear", &before, &after).is_err());
+        library.unmark("show/doubt-fear", &after, &before).unwrap();
+        assert_eq!(library.notes("show").threads, threads);
     }
 
     #[test]
