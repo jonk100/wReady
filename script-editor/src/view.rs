@@ -3,6 +3,7 @@
 use dioxus::prelude::*;
 
 use crate::blocks::Kind;
+use crate::insight::{Place, Speaker, ThreadHere};
 use crate::state::{App, Form, Health, Row, episode_name};
 
 const KINDS: [(Kind, &str, &str); 6] = [
@@ -65,6 +66,7 @@ fn Editor(app: Same) -> Element {
         Bar {}
         SceneList {}
         Script {}
+        Beside {}
         Message {}
     }
 }
@@ -75,7 +77,7 @@ fn Bar() -> Element {
     let Outline(rows) = use_context();
     let health = use_memo(move || app.health());
     let pages = use_memo(move || app.page_count());
-    let kind = use_memo(move || app.at.read().as_ref().map(|(_, kind)| *kind));
+    let kind = use_memo(move || app.at.read().as_ref().map(|at| at.kind));
     let view = app.view.read().clone();
     let mut views: Vec<(String, String)> = by_episode(&rows.read())
         .into_iter()
@@ -129,7 +131,7 @@ fn Bar() -> Element {
 fn SceneList() -> Element {
     let app = use_context::<App>();
     let Outline(rows) = use_context();
-    let current = use_memo(move || app.at.read().as_ref().map(|(id, _)| id.clone()));
+    let current = use_memo(move || app.at.read().as_ref().map(|at| at.id.clone()));
     let mut moving = app.moving;
     let view = app.view.read().clone();
     let moved = moving.read().clone();
@@ -333,6 +335,162 @@ fn Conflict(id: String) -> Element {
             p { "This scene was also changed somewhere else, so your version isn't saved yet." }
             button { r#type: "button", onclick: move |_| app.settle(mine.clone(), true), "Keep what's in this window" }
             button { r#type: "button", onclick: move |_| app.settle(other.clone(), false), "Use the other version" }
+        }
+    }
+}
+
+/* ── Beside the page ── */
+
+/// What there is to know about the place of the cursor.
+#[component]
+fn Beside() -> Element {
+    let app = use_context::<App>();
+    let insight = use_memo(move || app.insight());
+    let insight = insight.read();
+    let name = insight.speaker.as_ref().map(|speaker| speaker.name.clone());
+    let others = insight
+        .voices
+        .iter()
+        .filter(|(other, _)| Some(other) != name.as_ref());
+    let others: Vec<_> = others.cloned().collect();
+    rsx! {
+        aside { class: "beside", aria_label: "About this place in the script",
+            if let Some(speaker) = insight.speaker.clone() {
+                About { speaker }
+            }
+            if !others.is_empty() {
+                h2 { if name.is_some() { "Others in this scene" } else { "Lines in this scene" } }
+                dl {
+                    for (name , lines) in others {
+                        dt { key: "{name}", "{name}" }
+                        dd { "{lines}" }
+                    }
+                }
+            }
+            if !insight.threads.is_empty() {
+                h2 { "Threads in this scene" }
+                for thread in insight.threads.iter() {
+                    ThreadNote { key: "{thread.id}", thread: thread.clone() }
+                }
+            }
+            if let (Some(name), false) = (name, insight.waiting.is_empty()) {
+                h2 { "Other open threads for {name}" }
+                for thread in insight.waiting.iter() {
+                    ThreadNote { key: "{thread.id}", thread: thread.clone() }
+                }
+            }
+            for file in app.notes.read().problems.iter() {
+                p { class: "beside-problem", "src/content/{file} can't be read, so it isn't counted here." }
+            }
+        }
+    }
+}
+
+#[component]
+fn About(speaker: Speaker) -> Element {
+    let company: Vec<String> = speaker
+        .company
+        .iter()
+        .map(|(name, scenes)| format!("{name}\u{a0}{scenes}"))
+        .collect();
+    let company = company.join(", ");
+    rsx! {
+        h2 { class: "beside-name", "{speaker.name}" }
+        dl { title: "Each time a character speaks is one line",
+            dt { "Lines in this scene" }
+            dd { "{speaker.scene}" }
+            dt { "Whole series (no. {speaker.rank})" }
+            dd { "{speaker.series}" }
+        }
+        ol { class: "beside-episodes", aria_label: "Lines in each episode",
+            for (name , lines , here) in speaker.episodes.iter() {
+                li { key: "{name}", "data-here": *here,
+                    span { "Ep {name.trim_start_matches(\"episode-\")}" }
+                    strong { "{lines}" }
+                }
+            }
+        }
+        p {
+            if speaker.before.is_none() && speaker.after.is_none() {
+                "Speaks only in this scene."
+            } else {
+                Way { before: speaker.before.clone(), after: speaker.after.clone(), first: "First scene they speak in", last: "last scene they speak in" }
+            }
+        }
+        if !company.is_empty() {
+            p { title: "The number of scenes they both speak in", "Most scenes with {company}" }
+        }
+    }
+}
+
+/// The scenes before and after this one, to go to.
+#[component]
+fn Way(
+    before: Option<Place>,
+    after: Option<Place>,
+    first: &'static str,
+    last: &'static str,
+) -> Element {
+    let app = use_context::<App>();
+    let link = move |place: Place| {
+        rsx! {
+            button { r#type: "button", title: "Go to this scene", onclick: move |_| app.visit(&place.id), "scene {place.number}" }
+        }
+    };
+    rsx! {
+        if let Some(place) = before {
+            "Before: "
+            {link(place)}
+        } else {
+            "{first}"
+        }
+        " · "
+        if let Some(place) = after {
+            "next: "
+            {link(place)}
+        } else {
+            "{last}"
+        }
+    }
+}
+
+#[component]
+fn ThreadNote(thread: ThreadHere) -> Element {
+    let effects: Vec<&str> = thread.effects.iter().map(|effect| effect.name()).collect();
+    let effects = effects.join(", ");
+    let last = if thread.closes {
+        "no later scene"
+    } else {
+        "no later scene, never closed"
+    };
+    rsx! {
+        details { class: "thread",
+            summary {
+                "{thread.title}"
+                if !effects.is_empty() {
+                    span { class: "thread-effect", " {effects}" }
+                }
+            }
+            if !thread.description.is_empty() {
+                p { "{thread.description}" }
+            }
+            for (beat , note) in thread.beats.iter() {
+                p {
+                    strong { "{beat}" }
+                    if !note.is_empty() {
+                        ": {note}"
+                    }
+                }
+            }
+            if !thread.payoff.is_empty() {
+                p {
+                    strong { "Payoff" }
+                    ": {thread.payoff}"
+                }
+            }
+        }
+        p { class: "thread-way",
+            Way { before: thread.before.clone(), after: thread.after.clone(), first: "Starts here", last }
         }
     }
 }

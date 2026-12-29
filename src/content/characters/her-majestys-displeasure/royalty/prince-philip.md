@@ -3,7 +3,7 @@ project: "her-majestys-displeasure"
 
 
 name: "His Royal Highness The Prince Philip, Duke of Edinburgh"
-dialogue_name: "PRINCE PHILIP"
+dialogue_name: ["PRINCE PHILIP", "PHILLIP"]
 character_type: "historical_figure"
 role: "antagonist"
 age:

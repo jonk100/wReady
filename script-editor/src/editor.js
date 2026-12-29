@@ -396,22 +396,25 @@ for (const type of ["dragover", "drop"]) document.addEventListener(type, (event)
 /* ── The bar and the scene list ── */
 
 let reported = "";
-/** Tells Rust where the cursor is, for the bar and the scene list. */
+/** Tells Rust where the cursor is, for the bar, the scene list and the panel beside the page. */
 function report() {
   const scene = sceneOf(getSelection().anchorNode);
   const range = scene && selected(scene);
   if (!range) return;
-  const kind = scene.lines[range.start.line]?.kind ?? "action";
-  if (reported === kind + scene.id) return;
-  reported = kind + scene.id;
-  tell({ at: { id: scene.id, kind } });
-  document.querySelector(`[data-link="${scene.id}"]`)?.scrollIntoView({ block: "nearest" });
+  const { line } = range.start;
+  const kind = scene.lines[line]?.kind ?? "action";
+  const place = `${kind} ${line} ${scene.id}`;
+  if (reported === place) return;
+  const moved = !reported.endsWith(` ${scene.id}`);
+  reported = place;
+  tell({ at: { id: scene.id, kind, line } });
+  if (moved) document.querySelector(`[data-link="${scene.id}"]`)?.scrollIntoView({ block: "nearest" });
 }
 document.addEventListener("selectionchange", report);
 
 const kindButton = (event) => event.target.closest?.("[data-kind]");
 document.addEventListener("mousedown", (event) => {
-  if (kindButton(event)) event.preventDefault(); // keeps the cursor in the script
+  if (kindButton(event) || event.target.closest?.(".beside")) event.preventDefault(); // keeps the cursor in the script
 });
 document.addEventListener("click", (event) => {
   const button = kindButton(event);
@@ -421,7 +424,6 @@ document.addEventListener("click", (event) => {
   caretBefore = range;
   setKind(scene, range, button.dataset.kind);
 });
-window.addEventListener("focus", () => tell("focus"));
 
 /* ── Messages from Rust ── */
 

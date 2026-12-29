@@ -60,6 +60,10 @@
 [x] - add all episodes to her majesty's displeasure
 [x] - script editor: a whole episode or the series as one script, saved as you type
 [x] - script editor as a desktop app in Rust, with adding, moving, renaming and deleting whole scenes
+[x] - script editor: line counts and threads beside the page
+[ ] - script editor: change what a scene does to a thread from the panel
+[ ] - threads: write descriptions for the six threads that have none (finchley-characterization, institution-absurdity, institution-records, institution-surveillance, john-survival, ringo-thread)
+[ ] - character stats on the website: count names exactly ("john" also counts Glyn Johns, "george" also counts George Martin)
 [ ] - script editor: remove the browser version (/write) once the desktop app has proved itself
 [ ] - script editor: install the desktop app on the laptop (scripts/install-script-editor --to laptop)
 [ ] - scene pages: lines with *italics* show their a-/d- codes

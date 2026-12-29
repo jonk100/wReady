@@ -1,4 +1,5 @@
-//! The things only the window itself can do: checking spelling, and closing after a save.
+//! The things only the window itself can do: checking spelling, noticing that it is used
+//! again, and closing after a save.
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -10,7 +11,7 @@ use dioxus::desktop::window;
 use dioxus::prelude::*;
 use gtk::gdk::EventType;
 use gtk::glib::Propagation;
-use gtk::prelude::WidgetExt;
+use gtk::prelude::{GtkWindowExt, WidgetExt};
 use tokio::time::{sleep, timeout};
 use webkit2gtk::{WebContextExt, WebViewExt};
 use wry::WebViewExtUnix;
@@ -22,6 +23,14 @@ pub fn prepare(app: App) {
         context.set_spell_checking_languages(&["en_US", "en_GB"]);
         context.set_spell_checking_enabled(true);
     }
+    let (runtime, scope) = (Runtime::current(), current_scope_id());
+    window()
+        .gtk_window()
+        .connect_is_active_notify(move |window| {
+            if window.is_active() {
+                runtime.in_scope(scope, || app.returned());
+            }
+        });
     save_before_closing(app);
 }
 

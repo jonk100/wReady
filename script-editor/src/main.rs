@@ -7,6 +7,7 @@ use dioxus::desktop::{Config, LogicalSize, WindowBuilder};
 
 mod blocks;
 mod files;
+mod insight;
 mod pages;
 mod state;
 mod view;

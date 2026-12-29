@@ -13,6 +13,7 @@ use tokio::time::sleep;
 
 use crate::blocks::{self, Block, From, Kind, Source};
 use crate::files::{Library, Order, Saved, SceneFile};
+use crate::insight::{self, Insight, Notes, SceneLines};
 use crate::pages::{self, Part};
 
 const SAVE_DELAY: Duration = Duration::from_millis(700);
@@ -33,12 +34,20 @@ struct Line {
 enum FromPage {
     Ready,
     Changed { id: String, lines: Vec<Line> },
-    At { id: String, kind: Kind },
+    At(At),
     Paste(String),
     Save,
     Pdf,
     Escape,
-    Focus,
+}
+
+/// Where the cursor is.
+#[derive(Clone, PartialEq, Deserialize)]
+pub struct At {
+    pub id: String,
+    pub kind: Kind,
+    /// The line of the scene, counted from 0.
+    line: usize,
 }
 
 pub struct Scene {
@@ -172,7 +181,8 @@ pub struct App {
     pub scenes: Signal<Vec<Scene>>,
     /// The episode in view, or nothing for the whole series.
     pub view: Signal<String>,
-    pub at: Signal<Option<(String, Kind)>>,
+    pub at: Signal<Option<At>>,
+    pub notes: Signal<Notes>,
     pub notice: Signal<Option<Notice>>,
     pub form: Signal<Option<Form>>,
     /// The scene that is being moved.
@@ -254,12 +264,17 @@ impl App {
 
         Ok(App {
             title: CopyValue::new(library.project_title(&project)),
+            notes: Signal::new(library.notes(&project)),
             library: CopyValue::new(library),
             project: CopyValue::new(project),
             page: CopyValue::new(None),
             scenes: Signal::new(scenes),
             view: Signal::new(view),
-            at: Signal::new(at.map(|id| (id, Kind::Action))),
+            at: Signal::new(at.map(|id| At {
+                id,
+                kind: Kind::Action,
+                line: 0,
+            })),
             notice: Signal::new(None),
             form: Signal::new(None),
             moving: Signal::new(None),
@@ -298,6 +313,25 @@ impl App {
 
     pub fn page_count(self) -> usize {
         self.with_parts(|parts| pages::lay_out(parts).len())
+    }
+
+    /// What there is to know about the place of the cursor.
+    pub fn insight(self) -> Insight {
+        let at = self.at.read();
+        let Some(at) = at.as_ref() else {
+            return Insight::default();
+        };
+        let scenes = self.scenes.read();
+        let scenes: Vec<SceneLines> = scenes
+            .iter()
+            .map(|scene| SceneLines {
+                id: &scene.file.id,
+                number: scene.file.number,
+                episode: &scene.file.episode,
+                blocks: &scene.blocks,
+            })
+            .collect();
+        insight::look(&scenes, &self.notes.read(), &at.id, at.line)
     }
 
     /// The scenes in view, ready to print.
@@ -369,18 +403,18 @@ impl App {
                     .collect();
                 self.load(&ids);
                 let place = self.at.peek().clone();
-                if let Some((id, _)) = place {
-                    self.tell(json!({ "go": { "id": id } }));
+                if let Some(place) = place {
+                    self.go(&place.id);
                 }
             }
             FromPage::Changed { id, lines } => {
                 self.edit(&id, |scene| scene.set_lines(lines));
                 self.save_soon(id, SAVE_DELAY);
             }
-            FromPage::At { id, kind } => {
+            FromPage::At(now) => {
                 let mut at = self.at;
-                let elsewhere = at.peek().as_ref().is_none_or(|(before, _)| before != &id);
-                at.set(Some((id, kind)));
+                let elsewhere = at.peek().as_ref().is_none_or(|before| before.id != now.id);
+                at.set(Some(now));
                 if elsewhere {
                     self.remember_place();
                 }
@@ -408,9 +442,6 @@ impl App {
                 moving.set(None);
                 form.set(None);
             }
-            FromPage::Focus => {
-                run(self.refresh());
-            }
         }
     }
 
@@ -434,7 +465,7 @@ impl App {
             .at
             .peek()
             .as_ref()
-            .map(|(id, _)| id.clone())
+            .map(|at| at.id.clone())
             .unwrap_or_default();
         let path = last_place_file();
         // Losing this only means starting at the top next time
@@ -453,6 +484,24 @@ impl App {
 
     pub fn go(self, id: &str) {
         self.tell(json!({ "go": { "id": id } }));
+    }
+
+    /// Goes to a scene that may be in an episode that isn't in view.
+    pub fn visit(self, id: &str) {
+        let episode = self
+            .scenes
+            .peek()
+            .iter()
+            .find(|scene| scene.file.id == id)
+            .map(|scene| scene.file.episode.clone());
+        let Some(episode) = episode else {
+            return;
+        };
+        let hidden = !self.view.peek().is_empty() && *self.view.peek() != episode;
+        if hidden {
+            self.show(episode);
+        }
+        self.go(id);
     }
 
     /* ── Saving ── */
@@ -583,6 +632,11 @@ impl App {
 
     /* ── Changes to the files from elsewhere, such as the other computer ── */
 
+    /// Looks at the files again when the window is used again after another one.
+    pub fn returned(self) {
+        run(self.refresh());
+    }
+
     /// Takes over what changed in the files. Scenes with unsaved words keep them.
     async fn refresh(self) {
         let before: Vec<(String, String)> = {
@@ -593,9 +647,15 @@ impl App {
                 .collect()
         };
         let (library, project) = (self.library.read().clone(), self.project.read().clone());
-        let Ok(Ok(files)) = spawn_blocking(move || library.list(&project)).await else {
+        let read =
+            spawn_blocking(move || Some((library.list(&project).ok()?, library.notes(&project))));
+        let Ok(Some((files, notes))) = read.await else {
             return; // Saving reports it when the files can't be reached
         };
+        if notes != *self.notes.peek() {
+            let mut own = self.notes;
+            own.set(notes);
+        }
         // Saved in the meantime: what was read may be older
         let fresh = |scene: &Scene| {
             before
@@ -757,11 +817,7 @@ impl App {
                     earlier: None,
                 }),
             }));
-            let hidden = !self.view.peek().is_empty() && *self.view.peek() != episode;
-            if hidden {
-                self.show(episode);
-            }
-            self.go(&id);
+            self.visit(&id);
         });
     }
 

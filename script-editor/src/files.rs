@@ -12,6 +12,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use anyhow::{Context, Result};
 
 use crate::blocks::{field, heading_facts, quoted, set_field, split_file, sync_heading};
+use crate::insight::{Notes, Person, Thread};
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct SceneFile {
@@ -289,6 +290,64 @@ impl Library {
         let file = self.file(id);
         anyhow::ensure!(!file.exists(), "There is a new scene in its place");
         Ok(fs::rename(self.deleted(id), file)?)
+    }
+
+    /// The characters and the threads of a project.
+    pub fn notes(&self, project: &str) -> Notes {
+        let mut notes = Notes::default();
+        for (id, front) in self.fronts("characters", project, &mut notes.problems) {
+            match serde_saphyr::from_str::<Person>(&front) {
+                Ok(mut person) => {
+                    person.id = id;
+                    notes.people.push(person);
+                }
+                Err(_) => notes.problems.push(format!("characters/{id}")),
+            }
+        }
+        for (id, front) in self.fronts("threads", project, &mut notes.problems) {
+            match serde_saphyr::from_str::<Thread>(&front) {
+                Ok(mut thread) => {
+                    thread.id = id;
+                    notes.threads.push(thread);
+                }
+                Err(_) => notes.problems.push(format!("threads/{id}")),
+            }
+        }
+        notes
+    }
+
+    /// The facts at the top of every file in a folder of `src/content`, by the file's id.
+    fn fronts(
+        &self,
+        kind: &str,
+        folder: &str,
+        problems: &mut Vec<String>,
+    ) -> Vec<(String, String)> {
+        let entries = fs::read_dir(self.0.join("src/content").join(kind).join(folder));
+        let mut found = Vec::new();
+        for entry in entries.into_iter().flatten().flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let path = entry.path();
+            if name.starts_with('.') {
+                continue;
+            }
+            if path.is_dir() {
+                found.extend(self.fronts(kind, &format!("{folder}/{name}"), problems));
+            } else if let Some(name) = name.strip_suffix(".mdx").or(name.strip_suffix(".md")) {
+                let id = format!("{folder}/{name}");
+                match fs::read_to_string(path) {
+                    Ok(raw) => {
+                        // Some of the older files have Windows line endings
+                        let raw = raw.replace("\r\n", "\n");
+                        let front = split_file(&raw).0.trim();
+                        found.push((id, front.trim_matches('-').to_string()));
+                    }
+                    Err(_) => problems.push(format!("{kind}/{id}")),
+                }
+            }
+        }
+        found.sort();
+        found
     }
 
     /// How many beats belong to a scene.
