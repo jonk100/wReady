@@ -62,6 +62,8 @@
 [x] - script editor as a desktop app in Rust, with adding, moving, renaming and deleting whole scenes
 [x] - script editor: line counts and threads beside the page
 [x] - script editor: change what a scene does to a thread from the panel
+[ ] - script editor: show threads across scenes (Jon to choose: tags on each scene, follow one thread in the scene list, map of the series)
+[ ] - script editor: Android app (Jon to choose how the script gets to the phone)
 [ ] - threads: write descriptions for the six threads that have none (finchley-characterization, institution-absurdity, institution-records, institution-surveillance, john-survival, ringo-thread)
 [ ] - character stats on the website: count names exactly ("john" also counts Glyn Johns, "george" also counts George Martin)
 [ ] - script editor: remove the browser version (/write) once the desktop app has proved itself
