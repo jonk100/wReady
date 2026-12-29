@@ -117,6 +117,8 @@ pub struct Notes {
     pub people: Vec<Person>,
     pub threads: Vec<Thread>,
     pub problems: Vec<String>,
+    /// Second versions of files, made when two devices changed the same one.
+    pub spares: Vec<String>,
 }
 
 /// A scene as the counting needs it. They come in script order.
@@ -488,6 +490,7 @@ mod tests {
             people: people(),
             threads: threads.to_vec(),
             problems: Vec::new(),
+            spares: Vec::new(),
         };
         look(&scenes, &notes, id, line)
     }

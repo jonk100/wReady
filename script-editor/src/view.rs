@@ -4,7 +4,7 @@ use dioxus::prelude::*;
 
 use crate::blocks::Kind;
 use crate::insight::{Effect, Moment, Place, Speaker, ThreadHere};
-use crate::state::{App, Form, Health, Mark, Marking, Row, episode_name};
+use crate::state::{App, Drawer, Form, Health, Mark, Marking, Row, episode_name};
 
 const KINDS: [(Kind, &str, &str); 6] = [
     (Kind::Scene, "scene", "Scene"),
@@ -33,16 +33,36 @@ fn by_episode(rows: &[Row]) -> Vec<(String, Vec<Row>)> {
 
 #[component]
 pub fn Root() -> Element {
-    let opened = use_hook(|| App::open().map_err(|error| format!("{error:#}")));
-    match opened {
+    let mut opened = use_signal(|| App::open().map_err(|error| format!("{error:#}")));
+    match opened.read().clone() {
         Ok(app) => rsx! { Editor { app: Same(app) } },
         Err(error) => rsx! {
-            div { class: "broken",
-                h1 { "wReady can't open your script" }
-                p { "{error}" }
-                p { "It looks for the wReady folder in Projects, in your home folder." }
-            }
+            Broken { error, again: move |()| opened.set(App::open().map_err(|error| format!("{error:#}"))) }
         },
+    }
+}
+
+#[component]
+fn Broken(error: String, again: EventHandler) -> Element {
+    // Coming back from giving permission, or from Syncthing, is a reason to look again
+    use_future(move || async move {
+        let returned = "await new Promise((done) => document.addEventListener('visibilitychange', () => document.hidden || done())); return 1";
+        while document::eval(returned).join::<u8>().await.is_ok() {
+            again.call(());
+        }
+    });
+    let place = if cfg!(target_os = "android") {
+        "Either the script hasn't been copied to this phone yet, or wReady isn't allowed to use all files. Syncthing puts the script in the wReady folder. The permission is in Settings, under Apps, wReady Script, Permissions, Files."
+    } else {
+        "It looks for the wReady folder in Projects, in your home folder."
+    };
+    rsx! {
+        div { class: "broken",
+            h1 { "wReady can't open your script" }
+            p { "{place}" }
+            p { class: "broken-detail", "{error}" }
+            button { r#type: "button", onclick: move |_| again.call(()), "Try again" }
+        }
     }
 }
 
@@ -72,12 +92,9 @@ fn Editor(app: Same) -> Element {
 }
 
 #[component]
-fn Bar() -> Element {
+fn Episodes() -> Element {
     let app = use_context::<App>();
     let Outline(rows) = use_context();
-    let health = use_memo(move || app.health());
-    let pages = use_memo(move || app.page_count());
-    let kind = use_memo(move || app.at.read().as_ref().map(|at| at.kind));
     let view = app.view.read().clone();
     let mut views: Vec<(String, String)> = by_episode(&rows.read())
         .into_iter()
@@ -85,6 +102,37 @@ fn Bar() -> Element {
         .collect();
     views.dedup();
     views.push(("All".into(), String::new()));
+    rsx! {
+        nav { class: "bar-episodes", aria_label: "Episodes",
+            for (name , episode) in views {
+                button {
+                    r#type: "button",
+                    aria_pressed: episode == view,
+                    onclick: move |_| app.show(episode.clone()),
+                    "{name}"
+                }
+            }
+        }
+    }
+}
+
+#[component]
+fn Bar() -> Element {
+    let app = use_context::<App>();
+    let Outline(rows) = use_context();
+    let mut drawer = app.drawer;
+    let here = use_memo(move || {
+        let at = app.at.read();
+        let row = at
+            .as_ref()
+            .and_then(|at| rows.read().iter().find(|row| row.id == at.id).cloned());
+        row.map_or("Scenes".into(), |row| {
+            format!("{}. {}", row.number, row.title)
+        })
+    });
+    let health = use_memo(move || app.health());
+    let pages = use_memo(move || app.page_count());
+    let kind = use_memo(move || app.at.read().as_ref().map(|at| at.kind));
     let (health, status) = health();
     let state = match health {
         Health::Saved => "saved",
@@ -98,16 +146,8 @@ fn Bar() -> Element {
     rsx! {
         header { class: "bar",
             strong { class: "bar-title", "{app.title}" }
-            nav { class: "bar-episodes", aria_label: "Episodes",
-                for (name , episode) in views {
-                    button {
-                        r#type: "button",
-                        aria_pressed: episode == view,
-                        onclick: move |_| app.show(episode.clone()),
-                        "{name}"
-                    }
-                }
-            }
+            button { r#type: "button", class: "on-phone bar-here", onclick: move |_| drawer.set(Some(Drawer::Scenes)), "{here}" }
+            Episodes {}
             div { class: "bar-kinds", role: "group", aria_label: "Kind of line",
                 for (value , code , name) in KINDS {
                     // The typing area handles the click, so the cursor stays in the script
@@ -119,10 +159,13 @@ fn Bar() -> Element {
                         "{name}"
                     }
                 }
+                button { r#type: "button", class: "on-phone", "data-travel": "undo", "Undo" }
+                button { r#type: "button", class: "on-phone", "data-travel": "redo", "Redo" }
             }
             span { class: "bar-pages", title: "Printed pages, without the title page", "{pages}" }
-            button { r#type: "button", title: "Save a PDF in Downloads and open it (Ctrl+P)", onclick: move |_| app.pdf(), "PDF" }
+            button { r#type: "button", class: "bar-pdf", title: "Save a PDF in Downloads and open it (Ctrl+P)", onclick: move |_| app.pdf(), "PDF" }
             span { class: "bar-status", role: "status", "data-state": state, "{status}" }
+            button { r#type: "button", class: "on-phone", onclick: move |_| drawer.set(Some(Drawer::Beside)), "Threads" }
         }
     }
 }
@@ -138,7 +181,7 @@ fn SceneList() -> Element {
     let rows = rows.read();
     if let Some(row) = moved.and_then(|id| rows.iter().find(|row| row.id == id)) {
         return rsx! {
-            nav { class: "scenes", aria_label: "Where the scene goes",
+            nav { class: "scenes", "data-open": "true", aria_label: "Where the scene goes",
                 p { class: "scenes-moving", "Where should “{row.title}” go?" }
                 button { r#type: "button", class: "scenes-cancel", onclick: move |_| moving.set(None), "Cancel" }
                 for (episode , scenes) in by_episode(&rows) {
@@ -149,7 +192,12 @@ fn SceneList() -> Element {
         };
     }
     rsx! {
-        nav { class: "scenes", aria_label: "Scenes",
+        nav { class: "scenes", "data-open": app.drawer.read().as_ref() == Some(&Drawer::Scenes), aria_label: "Scenes",
+            div { class: "on-phone drawer-top",
+                strong { "{app.title}" }
+                button { r#type: "button", onclick: move |_| app.close_drawer(), "Close" }
+            }
+            div { class: "on-phone", Episodes {} }
             for (episode , scenes) in by_episode(&rows).into_iter().filter(|(episode, _)| view.is_empty() || *episode == view) {
                 if view.is_empty() {
                     h2 { "{episode_name(&episode)}" }
@@ -162,10 +210,16 @@ fn SceneList() -> Element {
                         aria_current: if current.read().as_ref() == Some(&row.id) { "true" },
                         onclick: move |_| app.go(&row.id),
                         span { class: "scenes-number", "{row.number}" }
-                        span { "{row.title}" }
+                        span {
+                            "{row.title}"
+                            if row.spare || row.conflict {
+                                strong { " · two versions" }
+                            }
+                        }
                     }
                 }
             }
+            button { r#type: "button", class: "on-phone drawer-pdf", onclick: move |_| { app.close_drawer(); app.pdf() }, "Save a PDF of what's in view" }
         }
     }
 }
@@ -221,6 +275,9 @@ fn Script() -> Element {
                         h2 { class: "episode-title", "{episode_name(&row.episode)}" }
                     }
                     SceneLabel { row: row.clone(), renaming: form == Some(Form::Rename(row.id.clone())) }
+                    if row.spare && !row.conflict {
+                        Versions { id: row.id.clone() }
+                    }
                     if row.conflict {
                         Conflict { id: row.id.clone() }
                     }
@@ -229,6 +286,7 @@ fn Script() -> Element {
                         "data-scene": "{row.id}",
                         contenteditable: "true",
                         spellcheck: "true",
+                        autocapitalize: "sentences",
                         role: "textbox",
                         aria_multiline: "true",
                         aria_label: "{row.title}",
@@ -282,7 +340,10 @@ fn focus(event: Event<MountedData>) {
 /// Scrolls just far enough to see all of it.
 fn show(event: Event<MountedData>) {
     spawn(async move {
+        // After the first box of the form got the keyboard, which scrolls too
+        tokio::time::sleep(std::time::Duration::from_millis(60)).await;
         let options = ScrollToOptions {
+            behavior: ScrollBehavior::Instant,
             vertical: ScrollLogicalPosition::Nearest,
             ..Default::default()
         };
@@ -338,6 +399,19 @@ fn NewScene(after: String) -> Element {
 }
 
 #[component]
+fn Versions(id: String) -> Element {
+    let app = use_context::<App>();
+    let (this, other) = (id.clone(), id);
+    rsx! {
+        div { class: "conflict", role: "alert",
+            p { "This scene was changed on two devices before they could sync, so there are two versions. The page shows one of them. Whichever you choose, the other stays in .backups/versions." }
+            button { r#type: "button", onclick: move |_| app.choose(this.clone(), false), "Keep the one on the page" }
+            button { r#type: "button", onclick: move |_| app.choose(other.clone(), true), "Use the other one" }
+        }
+    }
+}
+
+#[component]
 fn Conflict(id: String) -> Element {
     let app = use_context::<App>();
     let (mine, other) = (id.clone(), id);
@@ -377,7 +451,10 @@ fn Beside() -> Element {
         .map(|thread| thread.id.clone())
         .collect();
     rsx! {
-        aside { class: "beside", aria_label: "About this place in the script",
+        aside { class: "beside", "data-open": app.drawer.read().as_ref() == Some(&Drawer::Beside), aria_label: "About this place in the script",
+            div { class: "on-phone drawer-top",
+                button { r#type: "button", onclick: move |_| app.close_drawer(), "Close" }
+            }
             if let Some(speaker) = insight.speaker.clone() {
                 About { speaker }
             }
@@ -411,6 +488,9 @@ fn Beside() -> Element {
                 for thread in insight.waiting.iter() {
                     ThreadNote { key: "{thread.id}", thread: thread.clone(), scene: here.clone().unwrap_or_default() }
                 }
+            }
+            for file in app.notes.read().spares.iter() {
+                p { class: "beside-problem", "src/content/{file} is a second version from another device. It isn't counted here." }
             }
             for file in app.notes.read().problems.iter() {
                 p { class: "beside-problem", "src/content/{file} can't be read, so it isn't counted here." }

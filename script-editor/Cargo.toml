@@ -1,7 +1,7 @@
 [package]
 name = "wready-script"
 version = "0.1.0"
-description = "The wReady script editor as a desktop app."
+description = "The wReady script editor as an app for the desktop and for Android."
 edition = "2024"
 rust-version = "1.100"
 publish = false
@@ -10,10 +10,6 @@ publish = false
 anyhow = "1.0.105"
 base64 = "0.22.1"
 dioxus = { version = "0.7.10", default-features = false, features = ["macro", "html", "signals", "hooks", "desktop", "document", "launch"] }
-# The versions Dioxus draws its window with: closing waits for a save, and words are spell-checked.
-gtk = "0.18"
-webkit2gtk = "2.0.1"
-wry = "0.53.5"
 jiff = { version = "1.1.1", default-features = false, features = ["std", "tz-system", "tzdb-zoneinfo"] }
 krilla = { version = "0.8.2", default-features = false, features = ["simple-text"] }
 regex = "1.13.2"
@@ -21,6 +17,16 @@ serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
 tokio = { version = "1", default-features = false, features = ["rt", "time"] }
 serde-saphyr = { version = "3.2.0", default-features = false, features = ["deserialize"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+# The versions Dioxus draws its window with: closing waits for a save, and words are spell-checked.
+gtk = "0.18"
+webkit2gtk = "2.0.1"
+wry = "0.53.5"
+
+[target.'cfg(target_os = "android")'.dependencies]
+# Android keeps its time zones in one file
+jiff = { version = "1.1.1", default-features = false, features = ["tzdb-concatenated"] }
 
 [lints.rust]
 unsafe_code = "forbid"

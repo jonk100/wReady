@@ -35,6 +35,10 @@ pub enum Saved {
     ChangedElsewhere(String),
 }
 
+/// Syncthing keeps both versions of a file that was changed on two devices before they met:
+/// `s1-name.sync-conflict-20261229-071403-ABCDEFG.mdx` is the spare one of `s1-name.mdx`.
+const SPARE: &str = ".sync-conflict-";
+
 /// The wReady folder. The lock makes each change read and write a file in one go, so a save
 /// and a renumbering of the same scene can't undo each other.
 #[derive(Clone)]
@@ -81,7 +85,7 @@ impl Library {
     pub fn open(root: PathBuf) -> Result<Library> {
         let library = Library(root, Arc::default());
         fs::read_dir(library.scenes())
-            .with_context(|| format!("There are no scenes in {}.", library.0.display()))?;
+            .with_context(|| format!("There are no scenes in {}", library.0.display()))?;
         Ok(library)
     }
 
@@ -137,7 +141,7 @@ impl Library {
             }
             if entry.path().is_dir() {
                 self.collect(&format!("{folder}/{name}"), scenes)?;
-            } else if let Some(name) = name.strip_suffix(".mdx") {
+            } else if let Some(name) = name.strip_suffix(".mdx").filter(|n| !n.contains(SPARE)) {
                 scenes.push(self.read(&format!("{folder}/{name}"))?);
             }
         }
@@ -168,6 +172,58 @@ impl Library {
 
     fn read_raw(&self, id: &str) -> Result<String> {
         fs::read_to_string(self.file(id)).with_context(|| format!("The file of {id} can't be read"))
+    }
+
+    /// The spare versions of a scene.
+    fn spares(&self, id: &str) -> Vec<PathBuf> {
+        let file = self.file(id);
+        let start = format!(
+            "{}{SPARE}",
+            file.file_stem().unwrap_or_default().to_string_lossy()
+        );
+        let entries = fs::read_dir(file.parent().unwrap_or(&self.0));
+        let mut spares: Vec<PathBuf> = entries
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter(|entry| entry.file_name().to_string_lossy().starts_with(&start))
+            .map(|entry| entry.path())
+            .collect();
+        spares.sort();
+        spares
+    }
+
+    /// Whether another device has a different text for a scene.
+    pub fn has_spare(&self, id: &str) -> bool {
+        let text = |raw: String| split_file(&raw).1.to_string();
+        let Ok(own) = self.read_raw(id).map(text) else {
+            return false;
+        };
+        let other = |path: &PathBuf| fs::read_to_string(path).is_ok_and(|raw| text(raw) != own);
+        self.spares(id).iter().any(other)
+    }
+
+    /// Ends a choice between two versions of a scene. Both are kept in `.backups/versions/`.
+    pub fn choose(&self, id: &str, spare: bool) -> Result<()> {
+        let _lock = self.lock();
+        let current = self.read_raw(id)?;
+        let spares = self.spares(id);
+        let folder = self.0.join(".backups/versions").join(today()).join(id);
+        fs::create_dir_all(&folder)?;
+        fs::write(
+            folder.join(format!("{}.mdx", jiff::Timestamp::now().as_millisecond())),
+            &current,
+        )?;
+        if spare && let Some(newest) = spares.last() {
+            let raw = fs::read_to_string(newest)?;
+            let body = split_file(&raw).1;
+            let (front, old_body) = split_file(&current);
+            self.change(id, &current, &(sync_heading(front, old_body, body) + body))?;
+        }
+        for path in spares {
+            fs::rename(&path, folder.join(path.file_name().unwrap_or_default()))?;
+        }
+        Ok(())
     }
 
     /// Writes a scene. The first change of a day keeps the scene as it was in `.backups/`.
@@ -299,7 +355,12 @@ impl Library {
     /// The characters and the threads of a project.
     pub fn notes(&self, project: &str) -> Notes {
         let mut notes = Notes::default();
-        for (id, front) in self.fronts("characters", project, &mut notes.problems) {
+        for (id, front) in self.fronts(
+            "characters",
+            project,
+            &mut notes.problems,
+            &mut notes.spares,
+        ) {
             match serde_saphyr::from_str::<Person>(&front) {
                 Ok(mut person) => {
                     person.id = id;
@@ -308,7 +369,7 @@ impl Library {
                 Err(_) => notes.problems.push(format!("characters/{id}")),
             }
         }
-        for (id, front) in self.fronts("threads", project, &mut notes.problems) {
+        for (id, front) in self.fronts("threads", project, &mut notes.problems, &mut notes.spares) {
             match threads::read(&front) {
                 Ok(mut thread) => {
                     thread.id = id;
@@ -387,6 +448,7 @@ impl Library {
         kind: &str,
         folder: &str,
         problems: &mut Vec<String>,
+        spares: &mut Vec<String>,
     ) -> Vec<(String, String)> {
         let entries = fs::read_dir(self.0.join("src/content").join(kind).join(folder));
         let mut found = Vec::new();
@@ -397,9 +459,13 @@ impl Library {
                 continue;
             }
             if path.is_dir() {
-                found.extend(self.fronts(kind, &format!("{folder}/{name}"), problems));
+                found.extend(self.fronts(kind, &format!("{folder}/{name}"), problems, spares));
             } else if let Some(name) = name.strip_suffix(".mdx").or(name.strip_suffix(".md")) {
                 let id = format!("{folder}/{name}");
+                if name.contains(SPARE) {
+                    spares.push(format!("{kind}/{id}"));
+                    continue;
+                }
                 match fs::read_to_string(path) {
                     Ok(raw) => {
                         // Some of the older files have Windows line endings
@@ -541,6 +607,40 @@ pub mod tests {
         assert!(library.unmark("show/doubt-fear", &before, &after).is_err());
         library.unmark("show/doubt-fear", &after, &before).unwrap();
         assert_eq!(library.notes("show").threads, threads);
+    }
+
+    #[test]
+    fn a_second_version_of_a_scene_waits_for_a_choice() {
+        let (root, library) = sample("spare");
+        let id = "show/episode-1/s1-shed";
+        let spare = |text: &str| {
+            let raw = library.read(id).unwrap().raw;
+            let raw = split_file(&raw).0.to_string() + text;
+            let name = "s1-shed.sync-conflict-20261229-071403-ABCDEFG.mdx";
+            fs::write(library.file(id).with_file_name(name), raw).unwrap();
+        };
+        let before = library.list("show").unwrap();
+        assert!(!library.has_spare(id));
+        spare("s-INT. SHED - DAY\n\na-From the phone.\n");
+        assert!(library.has_spare(id));
+        assert_eq!(library.list("show").unwrap(), before);
+
+        library.choose(id, false).unwrap();
+        assert!(!library.has_spare(id));
+        assert_eq!(library.list("show").unwrap(), before);
+
+        spare("s-INT. SHED - DAY\n\na-From the phone.\n");
+        library.choose(id, true).unwrap();
+        assert!(!library.has_spare(id));
+        assert!(
+            library
+                .read(id)
+                .unwrap()
+                .raw
+                .ends_with("a-From the phone.\n")
+        );
+        let kept = root.0.join(".backups/versions").join(today()).join(id);
+        assert!(fs::read_dir(kept).unwrap().count() >= 2);
     }
 
     #[test]

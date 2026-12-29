@@ -1,9 +1,9 @@
 //! The wReady script editor: *Her Majesty's Displeasure* as one continuous screenplay, read
-//! from and saved to the scene files in `src/content/scenes`.
+//! from and saved to the scene files in `src/content/scenes`. The same app runs on Android.
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
-use dioxus::desktop::{Config, LogicalSize, WindowBuilder};
+use dioxus::desktop::Config;
 
 mod blocks;
 mod files;
@@ -12,6 +12,7 @@ mod pages;
 mod state;
 mod threads;
 mod view;
+#[cfg_attr(target_os = "android", path = "phone.rs")]
 mod window;
 
 /// The styles with the fonts inside, so the app is one file.
@@ -46,15 +47,17 @@ fn head() -> String {
 }
 
 fn main() {
-    let window = WindowBuilder::new()
-        .with_title("wReady Script")
-        .with_inner_size(LogicalSize::new(1500.0, 1000.0));
     let config = Config::new()
         .with_menu(None)
         .with_background_color((15, 15, 15, 255))
         .with_disable_context_menu(false)
-        .with_custom_head(head())
-        .with_window(window);
+        .with_custom_head(head());
+    #[cfg(not(target_os = "android"))]
+    let config = config.with_window(
+        dioxus::desktop::WindowBuilder::new()
+            .with_title("wReady Script")
+            .with_inner_size(dioxus::desktop::LogicalSize::new(1500.0, 1000.0)),
+    );
     dioxus::LaunchBuilder::desktop()
         .with_cfg(config)
         .launch(view::Root);

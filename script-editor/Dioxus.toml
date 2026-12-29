@@ -1,0 +1,14 @@
+# Only used for the Android app (scripts/install-phone-app).
+[application]
+name = "wready-script"
+android_main_activity = "android/MainActivity.kt"
+android_manifest = "android/AndroidManifest.xml"
+
+[bundle]
+identifier = "com.jksongs.wready"
+publisher = "Jon Krause"
+
+[android]
+min_sdk = 30
+target_sdk = 36
+compile_sdk = 36

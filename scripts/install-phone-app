@@ -1,0 +1,43 @@
+#!/usr/bin/env bash
+# Builds wReady Script for Android and installs it on a phone. Run it again to update it.
+#
+#   scripts/install-phone-app                     on the one phone that adb sees
+#   scripts/install-phone-app --to <adb device>   on another one (`adb devices` lists them)
+#   scripts/install-phone-app --build             only builds, and says where the app is
+#
+# What it changes: the app on the phone. The script on the phone is never touched.
+# It needs the Android tools in ~/Android/Sdk, Java 25 and `dx` (Dioxus).
+set -euo pipefail
+
+device=
+install=yes
+case ${1:-} in
+  '') ;;
+  --to) device=${2:?Name a device from adb devices} ;;
+  --build) install= ;;
+  *)
+    sed -n '2,9s/^# \{0,1\}//p' "$0"
+    exit 2
+    ;;
+esac
+cd "$(dirname "$(readlink -f "$0")")/../script-editor"
+export ANDROID_HOME=${ANDROID_HOME:-$HOME/Android/Sdk}
+export JAVA_HOME=${JAVA_HOME:-/usr/lib/jvm/java-25-openjdk}
+ndk=$(find "$ANDROID_HOME/ndk" -mindepth 1 -maxdepth 1 | sort -V | tail -1)
+export ANDROID_NDK_HOME=$ndk NDK_HOME=$ndk
+adb=(adb)
+[[ -z $device ]] || adb=(adb -s "$device")
+
+target=aarch64-linux-android
+if [[ -n $install && $("${adb[@]}" shell getprop ro.product.cpu.abi) == x86_64* ]]; then
+  target=x86_64-linux-android # the emulator
+fi
+app=target/dx/wready-script/release/android/app/app
+# Otherwise a build for another kind of phone would carry both
+rm -rf "$app/src/main/jniLibs"
+mkdir -p "$app/src/main/res"
+cp -r android/res/. "$app/src/main/res/"
+dx build --android --release --target "$target"
+apk=$(find "$app/build/outputs/apk" -name '*.apk' -newer android/AndroidManifest.xml -printf '%T@ %p\n' | sort -n | tail -1 | cut -d' ' -f2-)
+echo "$PWD/$apk"
+[[ -z $install ]] || "${adb[@]}" install -r "$apk"

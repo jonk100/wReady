@@ -20,7 +20,7 @@ It is not a CMS. It is not a public-facing blog. It is a structured writing envi
 
 ## Writing a Script
 
-There are two editors for the same scene files. Use either one: they notice each other's changes.
+There are two editors for the same scene files, and wReady Script is also an Android app. Use any of them: they notice each other's changes.
 
 ### wReady Script, the desktop app
 
@@ -47,6 +47,19 @@ Install or update it with `scripts/install-script-editor`, or `scripts/install-s
 Each thread is a file in `src/content/threads/<project>/`. Its `scenes` list says what a scene does to it: `setup`, `opens`, `advances`, `closes`, `reopens` or `dormant`, with the name of the beat and a note. A thread's title, description and payoff are written in its file. Edits to these files show in the panel when you return to the window.
 
 The code is in `script-editor/`: Rust with Dioxus, except the typing area in `src/editor.js`. Run its tests there with `cargo test`.
+
+### wReady Script on Android
+
+The same app, laid out for a phone. It works on its own copy of the script, in the `wReady` folder of the phone's storage, so it needs no connection.
+
+- Tap the scene's name at the top for the list of scenes, the episodes and **Save a PDF of what's in view** (in Downloads). Tap **Threads** for what the desktop app has in its panel. The back button closes either one.
+- While you type, the kinds of line, **Undo** and **Redo** are in a row above the keyboard.
+- It saves as you type and when you leave the app, and shows changes from elsewhere when you come back.
+- When a scene was changed on two devices before they could sync, Syncthing keeps both versions. The scene list says "two versions" and a banner above the scene lets you choose. The other one is kept in `.backups/versions/<date>/`. The desktop app does the same.
+
+Install or update it with `scripts/install-phone-app`, on a phone connected with `adb`, or build it with `scripts/install-phone-app --build` and open the APK on the phone. It needs Android 11 or later and the permission to use all files, which it asks for. To put the script on the phone, sync `src/content` with `wReady/src/content` there, for instance with Syncthing.
+
+Building needs the Android tools in `~/Android/Sdk`, Java 25, `dx` (Dioxus) and the Rust target `aarch64-linux-android`. What is different on Android is in `script-editor/android/`, `script-editor/src/phone.rs` and the last part of `src/style.css`.
 
 ### The editor in the browser
 
@@ -76,9 +89,10 @@ writty/
 │   └── plots.md
 ├── public/
 │   └── fonts/                  # Atkinson Hyperlegible (regular + bold)
-├── script-editor/              # wReady Script, the desktop app (Rust)
+├── script-editor/              # wReady Script, the desktop and Android app (Rust)
 ├── scripts/                    # One-off data enrichment scripts (run via pnpm)
 │   ├── install-script-editor   # Builds wReady Script and puts it in the app menu
+│   ├── install-phone-app       # Builds wReady Script for Android and installs it on a phone
 │   ├── open-writer             # Starts the app and opens the script editor in the browser
 │   ├── enrich-tmdb.ts          # Fetch TV show data from TMDB
 │   ├── enrich-actors.ts        # Fetch actor data from TMDB

@@ -17,6 +17,9 @@ const CLIPBOARD = "application/x-wready-script";
 
 const scenes = new Map(); // id -> { id, el, lines }
 const origin = new WeakMap(); // the line each <p> was drawn from
+// Android's keyboard changes a word in place while it is being typed, and only says so afterwards
+const android = /Android/.test(navigator.userAgent);
+const narrow = matchMedia("(max-width: 700px)");
 const undoStack = [];
 const redoStack = [];
 let caretBefore = null;
@@ -255,11 +258,12 @@ function recognise(scene) {
 document.addEventListener("beforeinput", (event) => {
   const scene = sceneOf(event.target);
   const range = scene && selected(scene);
-  if (!range || event.isComposing) return;
-  caretBefore = range;
   const { inputType } = event;
+  const breaks = inputType === "insertParagraph" || inputType === "insertLineBreak";
+  if (!range || (event.isComposing && !(android && breaks))) return;
+  caretBefore = range;
 
-  if (inputType === "insertParagraph" || inputType === "insertLineBreak") {
+  if (breaks) {
     event.preventDefault();
     enter(scene, range);
   } else if (inputType === "insertReplacementText") {
@@ -284,7 +288,7 @@ document.addEventListener("beforeinput", (event) => {
 
 document.addEventListener("input", (event) => {
   const scene = sceneOf(event.target);
-  if (!scene || event.isComposing) return;
+  if (!scene || (event.isComposing && !android)) return;
   const { inputType } = event;
   if (inputType === "insertText" && recognise(scene)) {
     commit(scene);
@@ -293,7 +297,9 @@ document.addEventListener("input", (event) => {
 });
 document.addEventListener("compositionend", (event) => {
   const scene = sceneOf(event.target);
-  if (scene) commit(scene);
+  if (!scene) return;
+  if (android && recognise(scene)) report();
+  commit(scene);
 });
 
 document.addEventListener("keydown", (event) => {
@@ -414,18 +420,54 @@ function report() {
 }
 document.addEventListener("selectionchange", report);
 
-const kindButton = (event) => event.target.closest?.("[data-kind]");
+const kindButton = (event) => event.target.closest?.("[data-kind], [data-travel]");
 document.addEventListener("mousedown", (event) => {
   if (kindButton(event) || (event.target.closest?.(".beside") && !event.target.closest("form"))) event.preventDefault(); // keeps the cursor in the script
 });
 document.addEventListener("click", (event) => {
   const button = kindButton(event);
+  if (button?.dataset.travel === "undo") return travel(undoStack, redoStack);
+  if (button?.dataset.travel === "redo") return travel(redoStack, undoStack);
   const scene = button && sceneOf(getSelection().anchorNode);
   const range = scene && selected(scene);
   if (!range) return;
   caretBefore = range;
   setKind(scene, range, button.dataset.kind);
 });
+
+/* ── On a phone ── */
+
+/** Reading without a cursor: the scene at the top of the screen is the one the bar shows. */
+function reading() {
+  if (!narrow.matches || sceneOf(document.activeElement)) return;
+  const seen = areas().find((el) => el.getBoundingClientRect().bottom > innerHeight * 0.3);
+  if (!seen || reported === `reading ${seen.dataset.scene}`) return;
+  reported = `reading ${seen.dataset.scene}`;
+  tell({ at: { id: seen.dataset.scene, kind: "scene", line: 0 } });
+}
+// The keyboard takes half of the screen, often the half with the cursor
+addEventListener("resize", () => {
+  const scene = narrow.matches && sceneOf(document.activeElement);
+  const range = scene && selected(scene);
+  if (range) scene.el.children[range.end.line]?.scrollIntoView({ block: "nearest" });
+});
+let scrolled = 0;
+document.addEventListener("scroll", () => {
+  clearTimeout(scrolled);
+  scrolled = setTimeout(reading, 150);
+});
+// Another episode at the same place on the screen doesn't scroll, but the page changes size
+new ResizeObserver(reading).observe(document.body);
+if (android) {
+  // Android may end an app that isn't in front, so save before that
+  document.addEventListener("visibilitychange", () => tell(document.hidden ? "save" : "returned"));
+}
+/** The phone's back button. Says whether there was something to close. */
+window.wreadyBack = () => {
+  const open = document.querySelector('[data-open="true"], .mark-form, .scene-form');
+  if (open) tell("escape");
+  return Boolean(open);
+};
 
 /* ── Messages from Rust ── */
 
@@ -462,8 +504,9 @@ tell("ready");
 while (true) {
   const message = await dioxus.recv();
   if (message.load) for (const { id, lines } of message.load) await load(id, lines);
+  if (message.load) reading();
   if (message.insert) insert(message.insert);
-  if (message.resume && last) {
+  if (message.resume && last && !narrow.matches) {
     const scene = scenes.get(last.id);
     const fits = ({ line }) => line < scene.lines.length;
     if (scene && usable(scene) && fits(last.start) && fits(last.end)) select(scene, last.start, last.end);
@@ -476,6 +519,13 @@ while (true) {
     const scene = scenes.get(id);
     if (!scene || !usable(scene)) continue;
     const last = scene.lines.length - 1;
+    if (narrow.matches && !end) {
+      // Going somewhere is for reading: a cursor would bring up the keyboard
+      document.activeElement?.blur();
+      scene.el.closest("section").scrollIntoView({ block: "start" });
+      reading();
+      continue;
+    }
     select(scene, end ? { line: last, offset: scene.lines[last].text.length } : { line: 0, offset: 0 });
     scene.el.closest("section").scrollIntoView({ block: "start" });
   }

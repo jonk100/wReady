@@ -34,12 +34,17 @@ struct Line {
 #[serde(rename_all = "camelCase")]
 enum FromPage {
     Ready,
-    Changed { id: String, lines: Vec<Line> },
+    Changed {
+        id: String,
+        lines: Vec<Line>,
+    },
     At(At),
     Paste(String),
     Save,
     Pdf,
     Escape,
+    /// The app is in front again.
+    Returned,
 }
 
 /// Where the cursor is.
@@ -65,6 +70,7 @@ pub struct Scene {
     error: Option<String>,
     /// The file as it is now, when its text was also changed somewhere else.
     pub conflict: Option<String>,
+    spare: bool,
 }
 
 impl Scene {
@@ -82,6 +88,7 @@ impl Scene {
             saving: false,
             error: None,
             conflict: None,
+            spare: false,
         };
         scene.take(file);
         scene
@@ -141,6 +148,8 @@ pub struct Row {
     pub number: u32,
     pub episode: String,
     pub conflict: bool,
+    /// Another device has a different text for it.
+    pub spare: bool,
 }
 
 #[derive(Clone, PartialEq)]
@@ -187,6 +196,13 @@ pub enum Mark {
     New(String, Option<String>),
 }
 
+/// On a phone the scene list and the panel open over the script.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Drawer {
+    Scenes,
+    Beside,
+}
+
 /// A small form in the script.
 #[derive(Clone, PartialEq)]
 pub enum Form {
@@ -217,6 +233,8 @@ pub struct App {
     /// The scene that is being moved.
     pub moving: Signal<Option<String>>,
     pub marking: Signal<Option<Marking>>,
+    /// What is open over the script on a phone.
+    pub drawer: Signal<Option<Drawer>>,
 }
 
 /// Runs work that belongs to the window. Work started with `spawn` ends when the button or
@@ -232,6 +250,17 @@ pub fn episode_name(id: &str) -> String {
     }
 }
 
+#[cfg(target_os = "android")]
+use crate::window::{downloads, folder};
+#[cfg(not(target_os = "android"))]
+fn folder() -> PathBuf {
+    home().join("Projects/wReady")
+}
+#[cfg(not(target_os = "android"))]
+fn downloads() -> PathBuf {
+    home().join("Downloads")
+}
+#[cfg(not(target_os = "android"))]
 fn home() -> PathBuf {
     std::env::var_os("HOME")
         .map(PathBuf::from)
@@ -245,8 +274,12 @@ fn variable(name: &str) -> Option<PathBuf> {
 
 /// Remembers the episode and the scene that were open.
 fn last_place_file() -> PathBuf {
-    let state = variable("XDG_STATE_HOME").unwrap_or_else(|| home().join(".local/state"));
-    state.join("wready-script/last-place")
+    #[cfg(target_os = "android")]
+    return folder().join(".last-place");
+    #[cfg(not(target_os = "android"))]
+    variable("XDG_STATE_HOME")
+        .unwrap_or_else(|| home().join(".local/state"))
+        .join("wready-script/last-place")
 }
 
 /// The order of the scenes with one of them somewhere else: before another scene, or at the
@@ -270,15 +303,18 @@ fn moved(mut order: Order, id: &str, episode: &str, before: Option<&str>) -> Ord
 impl App {
     /// Reads the script: the first project with scenes in `$WREADY_DIR` or `~/Projects/wReady`.
     pub fn open() -> Result<App> {
-        let root = variable("WREADY_DIR").unwrap_or_else(|| home().join("Projects/wReady"));
+        let root = variable("WREADY_DIR").unwrap_or_else(folder);
         let library = Library::open(root)?;
         let project = library.projects().into_iter().next();
         let project = project.ok_or_else(|| anyhow::anyhow!("There are no scenes yet."))?;
-        let scenes: Vec<Scene> = library
+        let mut scenes: Vec<Scene> = library
             .list(&project)?
             .into_iter()
             .map(Scene::new)
             .collect();
+        for scene in &mut scenes {
+            scene.spare = library.has_spare(&scene.file.id);
+        }
         anyhow::ensure!(!scenes.is_empty(), "There are no scenes yet.");
 
         let place = std::fs::read_to_string(last_place_file()).unwrap_or_default();
@@ -309,6 +345,7 @@ impl App {
             form: Signal::new(None),
             moving: Signal::new(None),
             marking: Signal::new(None),
+            drawer: Signal::new(None),
         })
     }
 
@@ -322,6 +359,7 @@ impl App {
             number: scene.file.number,
             episode: scene.file.episode.clone(),
             conflict: scene.conflict.is_some(),
+            spare: scene.spare,
         });
         rows.collect()
     }
@@ -472,8 +510,13 @@ impl App {
                 let (mut moving, mut form) = (self.moving, self.form);
                 moving.set(None);
                 form.set(None);
-                self.stop_marking();
+                if self.marking.peek().is_some() {
+                    self.stop_marking();
+                } else {
+                    self.close_drawer();
+                }
             }
+            FromPage::Returned => self.returned(),
         }
     }
 
@@ -514,7 +557,15 @@ impl App {
         document::eval("scrollTo(0, 0)");
     }
 
+    pub fn close_drawer(self) {
+        let mut drawer = self.drawer;
+        if drawer.peek().is_some() {
+            drawer.set(None);
+        }
+    }
+
     pub fn go(self, id: &str) {
+        self.close_drawer();
         self.tell(json!({ "go": { "id": id } }));
     }
 
@@ -634,6 +685,7 @@ impl App {
     }
 
     /// Counts every change, to tell whether there is a new one.
+    #[cfg(not(target_os = "android"))]
     pub fn edits(self) -> u64 {
         self.scenes.peek().iter().map(|scene| scene.edits).sum()
     }
@@ -662,6 +714,14 @@ impl App {
         });
     }
 
+    /// Chooses between the two versions of a scene that was changed on two devices.
+    pub fn choose(self, id: String, spare: bool) {
+        run(async move {
+            self.reorganise(move |library, _, _| library.choose(&id, spare))
+                .await;
+        });
+    }
+
     /* ── Changes to the files from elsewhere, such as the other computer ── */
 
     /// Looks at the files again when the window is used again after another one.
@@ -679,14 +739,30 @@ impl App {
                 .collect()
         };
         let (library, project) = (self.library.read().clone(), self.project.read().clone());
-        let read =
-            spawn_blocking(move || Some((library.list(&project).ok()?, library.notes(&project))));
-        let Ok(Some((files, notes))) = read.await else {
+        let read = spawn_blocking(move || {
+            let files = library.list(&project).ok()?;
+            let spares = files.iter().filter(|file| library.has_spare(&file.id));
+            let spares: Vec<String> = spares.map(|file| file.id.clone()).collect();
+            Some((files, spares, library.notes(&project)))
+        });
+        let Ok(Some((files, spares, notes))) = read.await else {
             return; // Saving reports it when the files can't be reached
         };
         if notes != *self.notes.peek() {
             let mut own = self.notes;
             own.set(notes);
+        }
+        let spare = |scene: &Scene| spares.contains(&scene.file.id);
+        if self
+            .scenes
+            .peek()
+            .iter()
+            .any(|scene| scene.spare != spare(scene))
+        {
+            let mut scenes = self.scenes;
+            for scene in scenes.write().iter_mut() {
+                scene.spare = spare(scene);
+            }
         }
         // Saved in the meantime: what was read may be older
         let fresh = |scene: &Scene| {
@@ -1027,7 +1103,7 @@ impl App {
         run(async move {
             let made = spawn_blocking(move || -> Result<PathBuf> {
                 let bytes = pages::pdf(&title, &subtitle, &pages)?;
-                let folder = home().join("Downloads");
+                let folder = downloads();
                 std::fs::create_dir_all(&folder)?;
                 let path = free_name(&folder, &format!("{title} - {subtitle}").replace('/', "-"));
                 std::fs::write(&path, bytes)?;
@@ -1037,6 +1113,7 @@ impl App {
                 Ok(Ok(path)) => {
                     let name = path.file_name().unwrap_or_default().to_string_lossy();
                     self.say(format!("Saved in Downloads as “{name}”."));
+                    #[cfg(not(target_os = "android"))]
                     if let Ok(mut opened) =
                         std::process::Command::new("xdg-open").arg(&path).spawn()
                     {

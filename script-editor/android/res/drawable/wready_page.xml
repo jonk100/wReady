@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The page of icon.svg, in the middle that every launcher shows -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108">
+    <group android:scaleX="0.6" android:scaleY="0.6" android:translateX="15.6" android:translateY="15.6">
+        <path android:fillColor="#f8f6f0" android:pathData="M36,20h56a4,4 0 0 1 4,4v80a4,4 0 0 1 -4,4h-56a4,4 0 0 1 -4,-4v-80a4,4 0 0 1 4,-4z" />
+        <path android:strokeColor="#1d1b18" android:strokeWidth="5" android:strokeLineCap="round" android:pathData="M43,35h34M43,48h42M43,58h30M52,82h24M52,92h18" />
+        <path android:strokeColor="#c9a21d" android:strokeWidth="5" android:strokeLineCap="round" android:pathData="M58,71h13" />
+    </group>
+</vector>
