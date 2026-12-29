@@ -1,0 +1,130 @@
+---
+/**
+ * /write/<project> and /write/<project>/<episode>
+ *
+ * The script editor: every scene of an episode, or of the whole series, as one
+ * continuous screenplay. Reads the scene files directly and saves back to them.
+ */
+import { getEntry } from "astro:content";
+import "@/styles/global.css";
+import "@/styles/pages/write.css";
+import { listScenes } from "@/utils/script/sceneFiles";
+
+export const prerender = false;
+
+const parts = (Astro.params.slug ?? "").split("/");
+const [projectId, episodeId = ""] = parts;
+
+if (!import.meta.env.DEV) {
+  return new Response("The script editor runs only on your own computer.", { status: 404 });
+}
+
+const allScenes = parts.length <= 2 ? await listScenes(projectId) : [];
+const scenes = episodeId ? allScenes.filter((s) => s.episode === episodeId) : allScenes;
+if (!scenes.length) return new Response("No scenes here.", { status: 404 });
+
+const project = await getEntry("projects", projectId);
+const projectTitle = project?.data.title ?? projectId;
+const episodes = [...new Set(allScenes.map((s) => s.episode).filter(Boolean))];
+const episodeName = (id: string) => id.replace(/^episode-/, "Episode ");
+const view = episodeId ? episodeName(episodeId) : "Whole series";
+
+const types = [
+  ["scene", "Scene"],
+  ["action", "Action"],
+  ["character", "Character"],
+  ["parenthetical", "(…)"],
+  ["dialogue", "Dialogue"],
+  ["transition", "Transition"],
+] as const;
+
+const data = JSON.stringify(scenes.map(({ id, body, version }) => ({ id, body, version })))
+  .replace(/</g, "\\u003c");
+---
+
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="robots" content="noindex, nofollow" />
+    <title>{`${projectTitle} — ${view}`}</title>
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+  </head>
+  <body class="write">
+    <header class="bar">
+      <a class="bar-title" href={`/projects/${projectId}`}>{projectTitle}</a>
+      <nav class="bar-episodes" aria-label="Episodes">
+        {episodes.map((id) => (
+          <a href={`/write/${projectId}/${id}`} aria-current={id === episodeId ? "page" : undefined}>
+            {episodeName(id)}
+          </a>
+        ))}
+        {episodes.length > 0 && (
+          <a href={`/write/${projectId}`} aria-current={!episodeId ? "page" : undefined}>All</a>
+        )}
+      </nav>
+      <div class="bar-types" role="group" aria-label="Kind of line">
+        {types.map(([type, label]) => <button type="button" data-type={type} aria-pressed="false">{label}</button>)}
+      </div>
+      <span class="bar-pages" id="pages" title="A rough count of printed pages"></span>
+      <button type="button" id="print">Print / PDF</button>
+      <span class="bar-status" id="status" role="status">Saved</span>
+    </header>
+
+    <nav class="scenes" aria-label="Scenes">
+      {scenes.map((scene, i) => (
+        <Fragment>
+          {!episodeId && scene.episode && scene.episode !== scenes[i - 1]?.episode && (
+            <h2>{episodeName(scene.episode)}</h2>
+          )}
+          <a href={`#${scene.id}`} data-link={scene.id}>
+            <span class="scenes-number">{scene.number}</span>{scene.title}
+          </a>
+        </Fragment>
+      ))}
+    </nav>
+
+    <main class="paper">
+      <h1 class="print-title">{projectTitle}<br />{view}</h1>
+      {scenes.map((scene, i) => (
+        <Fragment>
+          {!episodeId && scene.episode && scene.episode !== scenes[i - 1]?.episode && (
+            <h2 class="episode-title">{episodeName(scene.episode)}</h2>
+          )}
+          <section id={scene.id} class="scene-part">
+            <div class="scene-label">
+              <span>{scene.number}. {scene.title}</span>
+              <a href={`/scenes/${scene.id}`}>Scene details</a>
+            </div>
+            <div class="conflict" hidden>
+              <p>This scene was also changed somewhere else, so your version isn't saved yet.</p>
+              <button type="button" data-keep="mine">Keep what's on this page</button>
+              <button type="button" data-keep="other">Use the other version</button>
+            </div>
+            <div class="scene-text" data-scene={scene.id} contenteditable="true" spellcheck="true"
+              role="textbox" aria-multiline="true" aria-label={scene.title}></div>
+          </section>
+        </Fragment>
+      ))}
+    </main>
+
+    <script type="application/json" id="scene-data" is:inline set:html={data} />
+    <script>
+      import { startEditor } from "@/utils/script/editor";
+
+      // Saving a scene makes the dev server reload every open page. This page
+      // already shows what was saved, so it stays put and keeps the cursor.
+      if (import.meta.hot) {
+        import.meta.hot.on("vite:beforeFullReload", (payload) => {
+          payload.path = "/not-this-page.html";
+        });
+        // It would also reload once a stopped server is back, losing any words
+        // not saved yet. Never answering keeps the page; saving retries itself.
+        import.meta.hot.on("vite:ws:disconnect", () => new Promise(() => {}));
+      }
+
+      startEditor();
+    </script>
+  </body>
+</html>

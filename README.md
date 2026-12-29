@@ -18,6 +18,24 @@ It is not a CMS. It is not a public-facing blog. It is a structured writing envi
 
 ---
 
+## Writing a Script
+
+Open **wReady** from the app menu (or run `scripts/open-writer`). It starts the app on this computer if needed and opens the script editor at `http://localhost:5185/write/her-majestys-displeasure/episode-1`.
+
+- `/write/<project>/<episode>` shows one episode as a continuous screenplay; `/write/<project>` shows the whole series.
+- Everything saves as you type, into the scene files in `src/content/scenes/`. Only the lines you change are rewritten.
+- **Enter** starts the next line, **Tab** changes what kind of line it is, and so do the buttons in the bar. `INT.`, `EXT.`, `CUT TO:` and an opening bracket under a name are recognised as you type.
+- **Ctrl+Z** and **Ctrl+Shift+Z** undo and redo.
+- **Print / PDF** gives a US-letter screenplay with a title page and page numbers.
+- The first save of a scene each day keeps the earlier version in `.backups/scenes/<date>/`.
+- If a scene file changes outside the editor, the editor asks which version to keep.
+
+A new scene heading typed into the script stays in the scene file it was typed in. Saving works only while the app runs on your own computer, never on a published site.
+
+Stop the app with `systemctl --user stop wready`. The code is in `src/utils/script/`, `src/pages/write/` and `src/pages/api/scenes/`; run its tests with `pnpm test`.
+
+---
+
 ## Project Structure
 
 ```
@@ -29,6 +47,7 @@ writty/
 ├── public/
 │   └── fonts/                  # Atkinson Hyperlegible (regular + bold)
 ├── scripts/                    # One-off data enrichment scripts (run via pnpm)
+│   ├── open-writer             # Starts the app and opens the script editor
 │   ├── enrich-tmdb.ts          # Fetch TV show data from TMDB
 │   ├── enrich-actors.ts        # Fetch actor data from TMDB
 │   └── chords/
@@ -127,8 +146,9 @@ See `api.md` for full documentation. Key endpoints:
 - `GET /api/chords/search` — live chord search, used by the interactive chord selector
 - `POST /api/chords/create` — creates a new chord MDX file
 - `POST /api/songs/create` — creates a new song MDX file
+- `POST /api/scenes/save` — saves a scene from the script editor (local only)
 
-File writing is disabled by default. Set `ALLOW_CHORD_WRITE=true` in `.env` to enable it.
+Writing chords and songs is disabled by default. Set `ALLOW_CHORD_WRITE=true` in `.env` to enable it.
 
 ---
 

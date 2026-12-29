@@ -82,6 +82,14 @@ const sortedEpisodes = episodes.sort((a: CollectionEntry<"episodes">, b: Collect
     <nav class="project-nav">
       <h2>Collections</h2>
       <div class="nav-grid">
+        {sortedScenes.length > 0 && (
+          <a href={`/write/${project.id}${sortedEpisodes.length ? `/${sortedEpisodes[0].id.split("/").pop()}` : ""}`} class="nav-card">
+            <h3>Write</h3>
+            <p class="count">{sortedEpisodes.length ? "By episode, or all together" : "The whole script"}</p>
+            <p class="description">The script as one continuous screenplay, saved as you type</p>
+          </a>
+        )}
+
         <a href={`/projects/${project.id}/episodes`} class="nav-card">
           <h3>Episodes</h3>
           <p class="count">{sortedEpisodes.length} episodes</p>

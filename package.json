@@ -9,6 +9,7 @@
     "dev": "astro dev",
     "build": "astro build",
     "preview": "astro preview",
+    "test": "node --test tests/*.test.ts",
     "astro": "astro",
     "enrich:tmdb": "NODE_OPTIONS=--dns-result-order=ipv4first tsx scripts/enrich-tmdb.ts",
     "enrich:actors": "NODE_OPTIONS=--dns-result-order=ipv4first tsx scripts/enrich-actors.ts",

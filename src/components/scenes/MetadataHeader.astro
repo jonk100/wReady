@@ -23,7 +23,10 @@ const {
 <div class="header">
   <div class="header-top">
     <h1>{scene.data.title}</h1>
-    <button class="btn-edit" id="edit-scene-btn">Edit Scene</button>
+    <div class="header-actions">
+      <a class="btn-edit" href={`/write/${project}${scene.data.episode ? `/${scene.data.episode.id.split("/").pop()}` : ""}#${scene.id}`}>Write</a>
+      <button class="btn-edit" id="edit-scene-btn">Edit Scene</button>
+    </div>
   </div>
 
   <div class="meta">
@@ -95,7 +98,13 @@ const {
   margin: 0;
 }
 
+.header-actions {
+  display: flex;
+  gap: 0.5rem;
+}
+
 .btn-edit {
+  text-decoration: none;
   padding: 0.625rem 1.25rem;
   background: #1976d2;
   color: white;

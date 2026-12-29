@@ -16,6 +16,7 @@ import MetadataHeader from "../../components/scenes/MetadataHeader.astro";
 
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { readVersion } from "@/utils/script/sceneFiles";
 import '@/styles/pages/scenes/slug.css';
 
 /**
@@ -47,6 +48,7 @@ try {
 } catch (error) {
   console.error("Could not read scene file:", error);
 }
+const { version } = await readVersion(scene.id).catch(() => ({ version: "" }));
 
 // Get all scenes for navigation
 const allScenes = await getCollection("scenes");
@@ -76,28 +78,16 @@ try {
 /**
  * Resolve character references (filter out missing entries)
  */
-<<<<<<< Updated upstream
 const characters = (await Promise.all(
   scene.data.characters.map((charRef) => getEntry(charRef).catch(() => null))
 )).filter(Boolean);
-=======
-const characters = await Promise.all(
-  scene.data.characters.map((charRef: any) => getEntry(charRef))
-);
->>>>>>> Stashed changes
 
 /**
  * Resolve location references (filter out missing entries)
  */
-<<<<<<< Updated upstream
 const location = (await Promise.all(
   scene.data.location.map((locRef) => getEntry(locRef).catch(() => null))
 )).filter(Boolean);
-=======
-const location = await Promise.all(
-  scene.data.location.map((locRef: any) => getEntry(locRef))
-);
->>>>>>> Stashed changes
 
 /**
  * Resolve episode reference to get episode number
@@ -177,7 +167,7 @@ if (scene.data.episode) {
       <div class="editor-preview-container" id="editor-preview-container">
         <!-- Editor Panel (hidden by default) -->
         <div class="editor-panel" id="editor-panel" style="display: none;">
-          <textarea class="editor-textarea" id="editor-textarea" spellcheck="false">{rawContent}</textarea>
+          <textarea class="editor-textarea" id="editor-textarea" spellcheck="false" data-scene={scene.id} data-version={version}>{rawContent}</textarea>
         </div>
 
         <!-- Preview Panel -->
@@ -456,18 +446,25 @@ if (scene.data.episode) {
     textarea.addEventListener('input', updatePreview);
 
     /* ── Save ── */
-    saveBtn.addEventListener('click', () => {
-      const content = textarea.value;
-      const sceneId = window.location.pathname.split('/scenes/')[1];
-      const blob = new Blob([content], { type: 'text/markdown' });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = `${sceneId}.mdx`;
-      a.click();
-      URL.revokeObjectURL(url);
-      saveBtn.textContent = 'Downloaded!';
-      setTimeout(() => { saveBtn.textContent = 'Save Changes'; }, 2000);
+    saveBtn.addEventListener('click', async () => {
+      const { scene: id, version } = textarea.dataset;
+      saveBtn.disabled = true;
+      try {
+        const response = await fetch('/api/scenes/save', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ id, version, raw: textarea.value }),
+        });
+        const result = await response.json();
+        if (!response.ok) throw new Error(result.error);
+        textarea.dataset.version = result.version;
+        textarea.defaultValue = textarea.value;
+        saveBtn.textContent = 'Saved';
+        setTimeout(() => { saveBtn.textContent = 'Save Changes'; }, 2000);
+      } catch (error) {
+        alert(`Not saved. ${error instanceof Error ? error.message : error}\n\nYour text is still here.`);
+      }
+      saveBtn.disabled = false;
     });
 
     /* ── Cancel ── */

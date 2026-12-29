@@ -58,6 +58,9 @@
 [x] - add all characters to her majesty's displeasure
 [x] - add all locations to her majesty's displeasure
 [x] - add all episodes to her majesty's displeasure
+[x] - script editor: a whole episode or the series as one script, saved as you type
+[ ] - script editor: add, move and delete whole scenes (renumbers the files)
+[ ] - scene pages: lines with *italics* show their a-/d- codes
 [ ] - implement beat timeline visualization
 [ ] - add character relationship diagrams
 [ ] - create dialogue export functionality
@@ -66,6 +69,7 @@
 
 ## Technical Improvements
 
+[ ] - merge the refactor/5-layer-architecture branch (song, review and writing forms) into main
 [ ] - optimize site performance and loading speed
 [ ] - implement dark mode toggle
 [ ] - add RSS feed for blog content

@@ -1,0 +1,27 @@
+#!/usr/bin/env bash
+# Opens the script editor for Her Majesty's Displeasure in the browser, starting wReady first if needed.
+# wReady then runs in the background, on this computer only, until you log out
+# or run: systemctl --user stop wready
+# Run by the "wReady" entry in the app menu. By hand: scripts/open-writer [page]
+set -euo pipefail
+page=${1:-write/her-majestys-displeasure/episode-1}
+url=http://localhost:5185
+cd "$(dirname "$(readlink -f "$0")")/.."
+
+if ! systemctl --user --quiet is-active wready; then
+  export PATH="$HOME/.local/share/fnm/aliases/default/bin:$HOME/.local/share/pnpm/bin:$HOME/.local/share/pnpm:$PATH"
+  systemd-run --user --quiet --collect --unit=wready --working-directory="$PWD" \
+    --setenv=PATH="$PATH" --property=SuccessExitStatus=143 \
+    node_modules/.bin/astro dev --host 127.0.0.1 --port 5185
+fi
+
+for _ in {1..60}; do
+  if curl --silent --fail --output /dev/null --max-time 2 "$url/favicon.svg"; then
+    exec xdg-open "$url/$page"
+  fi
+  sleep 0.5
+done
+message="wReady didn't start. To see why: journalctl --user -u wready"
+echo "$message" >&2
+notify-send "wReady" "$message"
+exit 1
