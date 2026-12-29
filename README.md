@@ -13,7 +13,7 @@ It is not a CMS. It is not a public-facing blog. It is a structured writing envi
 - **Alpine.js** — lightweight interactivity (filters, toggles, visualizations)
 - **Vanilla CSS** — no utility framework; dark, editorial aesthetic
 - **Vanilla TypeScript** — utilities, plugins, and scripts
-- **Netlify** — deployment adapter
+- **Netlify** — deployment adapter, used only when building the site (not by `pnpm dev`)
 - **pnpm** — package manager
 
 ---

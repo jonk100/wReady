@@ -37,9 +37,11 @@ export default defineConfig({
   ],
 
   /**
-   * Netlify adapter
+   * Netlify adapter: only for building the site.
+   * In `astro dev` it would also start a copy of Netlify's edge servers, which wReady
+   * doesn't use and which fails with current Deno versions, putting an error over the page.
    */
-  adapter: netlify(),
+  adapter: process.argv.includes('dev') ? undefined : netlify(),
 
   /**
    * Vite configuration
