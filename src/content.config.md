@@ -254,7 +254,7 @@ Episodes in a screenplay series. Only used when the project type is `screenplay-
 #### Episode Fields
 - `title` — Episode title
 - `project` — Project reference
-- `episodeNumber` — Sequential episode number
+- `episodeNumber` — Sequential episode number. An episode that has no place in the series yet has none
 - `logline` — Episode logline (optional)
 - `status` — Episode status ("outline", "first-draft", "revised", "locked")
 - `themes` — Array of theme references
@@ -306,6 +306,7 @@ The core unit of a screenplay. Each scene references its project, optionally an 
 - `episode` — Episode reference (for series)
 - `sequence` — Sequence reference (optional)
 - `sceneNumber` — Sequential scene number
+- `unplaced` — In the place of `sceneNumber` when the scene has no place in the script yet: its order among those, or in its episode
 - `intOrExt` — "INT", "EXT", "INT/EXT"
 - `location` — Array of location references
 - `timeOfDay` — "DAY", "NIGHT", "DAWN", "DUSK", "CONTINUOUS", "LATER", "MOMENTS LATER"

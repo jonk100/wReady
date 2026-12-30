@@ -11,6 +11,7 @@
 
 import { getCollection } from "astro:content";
 import { resolveCharacterId, labelFromId } from "../../../../utils/screenwriting/helpers";
+import { sceneName } from "../../../../utils/order";
 
 interface Props {
   project: string;
@@ -128,11 +129,11 @@ const sceneLinesCounts = allScenes.reduce(
     }
     const lines = countLines(scene.body, characterId);
     if (lines > 0) {
-      acc.push({ sceneId: scene.id, lines, sceneNumber: scene.data.sceneNumber });
+      acc.push({ sceneId: scene.id, lines });
     }
     return acc;
   },
-  [] as Array<{ sceneId: string; lines: number; sceneNumber: number }>
+  [] as Array<{ sceneId: string; lines: number }>
 );
 
 const topScenes = sceneLinesCounts
@@ -234,7 +235,7 @@ const label = labelFromId(characterId);
               scene && (
                 <a href={`/scenes/${scene.id}`} class="scene-link">
                   <div class="stat-item">
-                    <span class="stat-name">Scene {scene.data.sceneNumber}</span>
+                    <span class="stat-name">{sceneName(scene)}</span>
                     <span class="stat-value">{topScenes[idx].lines}</span>
                   </div>
                   <span class="link-icon">→</span>

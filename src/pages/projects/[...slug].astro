@@ -13,6 +13,7 @@ import NewSceneButton from "../../components/editor/NewSceneButton.astro";
 import NewCharacterButton from "../../components/editor/NewCharacterButton.astro";
 import NewLocationButton from "../../components/editor/NewLocationButton.astro";
 import FullscreenEditor from "../../components/editor/FullscreenEditor.astro";
+import { byEpisode, byScene } from "../../utils/order";
 
 export async function getStaticPaths() {
   const projects = await getCollection("projects");
@@ -40,12 +41,12 @@ const [scenes, plots, beats, characters, locations, episodes] = await Promise.al
 ]);
 
 // Sort collections
-const sortedScenes = scenes.sort((a: CollectionEntry<"scenes">, b: CollectionEntry<"scenes">) => (a.data.sceneNumber || 0) - (b.data.sceneNumber || 0));
+const sortedScenes = scenes.sort(byScene);
 const sortedPlots = plots.sort((a: CollectionEntry<"plots">, b: CollectionEntry<"plots">) => a.data.title.localeCompare(b.data.title));
 const sortedBeats = beats.sort((a: CollectionEntry<"beats">, b: CollectionEntry<"beats">) => (a.data.beatNumber || 0) - (b.data.beatNumber || 0));
 const sortedCharacters = characters.sort((a: CollectionEntry<"characters">, b: CollectionEntry<"characters">) => a.data.name.localeCompare(b.data.name));
 const sortedLocations = locations.sort((a: CollectionEntry<"locations">, b: CollectionEntry<"locations">) => a.data.name.localeCompare(b.data.name));
-const sortedEpisodes = episodes.sort((a: CollectionEntry<"episodes">, b: CollectionEntry<"episodes">) => (a.data.episodeNumber || 0) - (b.data.episodeNumber || 0));
+const sortedEpisodes = episodes.sort(byEpisode);
 ---
 
 <BaseLayout title={data.title}>

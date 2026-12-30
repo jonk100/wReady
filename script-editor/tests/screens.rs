@@ -665,6 +665,142 @@ fn a_scene_is_added_renamed_deleted_and_put_back() {
     app.sees("2. Truck");
 }
 
+/// The list of scenes and episodes without a place.
+const PILE: &str = "Unplaced";
+
+#[test]
+fn a_scene_is_written_first_and_placed_later() {
+    let app = App::start("unplaced", COMPUTER);
+    let bar = "cold-water/scenes/bar.mdx";
+    app.sees("1 page");
+    app.press("Add an unplaced scene");
+    app.fill("Title", "Bar");
+    app.fill("Heading", "int. bar - night");
+    app.press("Add scene");
+    app.sees("The page count and the PDF of the script leave these out");
+    app.saved(bar, |text| {
+        text.contains("unplaced: 1") && text.contains("INT. BAR - NIGHT")
+    });
+    app.write("Bar", " LATE");
+    app.saved(bar, |text| text.ends_with("INT. BAR - NIGHT LATE\n"));
+    // The whole series leaves it out
+    app.press("All");
+    app.sees("A dog barks.");
+    app.gone("The page count and the PDF of the script leave these out");
+    app.press_in(PILE, "Bar");
+    app.press_in("Bar", "Move");
+    app.sees("Where should “Bar” go?");
+    app.press_in("Where it goes", "Put it before Shed");
+    app.sees("“Bar” is now scene 1, in Episode 1.");
+    app.saved(bar, |text| {
+        text.contains("sceneNumber: 1\n")
+            && text.contains("cold-water/episode-1")
+            && !text.contains("unplaced")
+    });
+    app.saved(SHED, |text| text.contains("sceneNumber: 2\n"));
+    app.press("Undo");
+    app.saved(bar, |text| {
+        text.contains("unplaced: 1\n") && !text.contains("episode")
+    });
+    app.saved(SHED, |text| text.contains("sceneNumber: 1\n"));
+    // When the last one is deleted, the script is there again
+    app.press_in(PILE, "Bar");
+    app.press_in("Bar", "Delete");
+    app.sees("“Bar” is deleted.");
+    app.sees("The shed is dark.");
+    app.press("Undo");
+    app.sees("INT. BAR - NIGHT LATE");
+}
+
+#[test]
+fn a_film_keeps_its_own_list_beside_the_unplaced_scenes() {
+    let app = App::start("film", COMPUTER);
+    app.press("Cold Water ▾");
+    app.press("New script");
+    app.fill("Title", "Long Road");
+    app.choose("It is", "One film");
+    app.press("Start it");
+    app.gone("The shed is dark.");
+    app.press("Add an unplaced scene");
+    app.fill("Title", "Bar");
+    app.fill("Heading", "INT. BAR - DAY");
+    app.press("Add scene");
+    app.sees("INT. BAR - DAY");
+    app.press("1 New scene");
+    app.gone("INT. BAR - DAY");
+    app.press_in(PILE, "Bar");
+    app.press_in("Bar", "Move");
+    app.press("Put it last");
+    app.sees("“Bar” is now scene 2.");
+    app.saved("long-road/scenes/bar.mdx", |text| {
+        text.contains("sceneNumber: 2\n") && !text.contains("episode")
+    });
+}
+
+#[test]
+fn an_episode_is_written_first_and_placed_later() {
+    let app = App::start("episode", COMPUTER);
+    let own = "cold-water/episodes/the-thailand-one.mdx";
+    app.press("Add an unplaced episode");
+    app.fill("Title of the episode", "The Thailand one");
+    app.press("Add episode");
+    app.sees("This episode has no place in the series yet.");
+    app.saved(own, |text| {
+        text.contains("The Thailand one") && !text.contains("episodeNumber")
+    });
+    app.press("Move episode");
+    app.press_in("Where it goes", "Put it before Episode 2");
+    app.sees("“The Thailand one” is now episode 2.");
+    app.sees("Episode 2: The Thailand one");
+    app.saved(own, |text| text.contains("episodeNumber: 2\n"));
+    app.saved("cold-water/scenes/the-thailand-one/new-scene.mdx", |text| {
+        text.contains("sceneNumber: 3\n")
+    });
+    app.saved("cold-water/scenes/episode-2/s3-yard.mdx", |text| {
+        text.contains("sceneNumber: 4\n")
+    });
+    app.press("Undo");
+    app.sees("This episode has no place in the series yet.");
+    app.saved("cold-water/scenes/episode-2/s3-yard.mdx", |text| {
+        text.contains("sceneNumber: 3\n")
+    });
+
+    app.press("Rename episode");
+    app.fill("Title of the episode", "Bangkok");
+    app.press("Save title");
+    app.saved(own, |text| text.contains("title: \"Bangkok\""));
+    // Without scenes it can go, and come back
+    app.press("Delete");
+    app.press("Delete episode");
+    app.sees("“Bangkok” is deleted.");
+    app.saved(own, str::is_empty);
+    app.press("Undo");
+    app.saved(own, |text| text.contains("Bangkok"));
+    app.press("Add a scene");
+    app.saved("cold-water/scenes/the-thailand-one/new-scene.mdx", |text| {
+        text.contains("unplaced: 1\n")
+    });
+}
+
+#[test]
+fn a_scene_and_an_episode_can_wait_for_a_place_on_a_phone() {
+    let app = App::start("unplaced-phone", PHONE);
+    app.press("1. Shed");
+    app.press("Add an unplaced episode");
+    app.fill("Title of the episode", "The Thailand one");
+    app.press("Add episode");
+    app.sees("This episode has no place in the series yet.");
+    app.press("Move episode");
+    app.press_in("Where it goes", "Put it before Episode 1");
+    app.sees("“The Thailand one” is now episode 1.");
+    app.saved(SHED, |text| text.contains("sceneNumber: 2\n"));
+    app.press("1. New scene");
+    app.press("Add an unplaced scene");
+    app.fill("Title", "Bar");
+    app.press("Add scene");
+    app.sees("The page count and the PDF of the script leave these out");
+}
+
 #[test]
 fn another_script_can_be_started_and_left() {
     let app = App::start("scripts", COMPUTER);

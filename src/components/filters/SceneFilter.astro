@@ -9,6 +9,7 @@
  */
 
 import { getEntry } from "astro:content";
+import { episodeOf } from "../../utils/order";
 
 interface Props {
   scenes: any[];
@@ -17,15 +18,8 @@ interface Props {
 const { scenes } = Astro.props;
 
 // Extract unique values for filters
-const episodes = [...new Set(scenes.map(scene => {
-  // Extract episode from scene data
-  if (scene.data.episode) {
-    const episodeRef = typeof scene.data.episode === 'string' ? scene.data.episode : scene.data.episode.id;
-    const episodeMatch = episodeRef.match(/episode-(\d+)/i);
-    return episodeMatch ? `Episode ${episodeMatch[1]}` : 'Unknown';
-  }
-  return 'Unknown';
-}))].sort();
+const names = await Promise.all(scenes.map(episodeOf));
+const episodes = [...new Set(names.filter(Boolean))].sort();
 
 // Extract and resolve location names
 const locationNames: string[] = [];

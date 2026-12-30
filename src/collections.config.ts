@@ -116,14 +116,14 @@ export const cardConfig: Record<string, CardMapper<any>> = {
   }),
 
   episodes: (entry: CollectionEntry<"episodes">): CardData => ({
-    title:    `Ep ${entry.data.episodeNumber} — ${entry.data.title}`,
+    title:    entry.data.episodeNumber ? `Ep ${entry.data.episodeNumber} — ${entry.data.title}` : entry.data.title,
     href:     `/episodes/${entry.id}`,
     subtitle: entry.data.logline,
     badge:    entry.data.status,
   }),
 
   scenes: (entry: CollectionEntry<"scenes">): CardData => ({
-    title:    `Sc ${entry.data.sceneNumber}`,
+    title:    entry.data.sceneNumber ? `Sc ${entry.data.sceneNumber}` : entry.data.title,
     href:     `/scenes/${entry.id}`,
     subtitle: entry.data.heading,
     meta:     entry.data.synopsis,

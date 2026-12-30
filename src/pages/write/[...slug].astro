@@ -5,10 +5,11 @@
  * The script editor: every scene of an episode, or of the whole series, as one
  * continuous screenplay. Reads the scene files directly and saves back to them.
  */
-import { getEntry } from "astro:content";
+import { getCollection, getEntry } from "astro:content";
 import "@/styles/global.css";
 import "@/styles/pages/write.css";
 import { listScenes } from "@/utils/script/sceneFiles";
+import { byEpisode, episodeName as nameOf } from "@/utils/order";
 
 export const prerender = false;
 
@@ -20,13 +21,23 @@ if (!import.meta.env.DEV) {
 }
 
 const allScenes = parts.length <= 2 ? await listScenes(projectId) : [];
-const scenes = episodeId ? allScenes.filter((s) => s.episode === episodeId) : allScenes;
+// Scenes that are in no episode yet have a page of their own, and "All" leaves out what has no place
+const isLoose = (s: { episode: string; placed: boolean }) => !s.placed && !s.episode;
+const scenes = allScenes.filter((s) =>
+  episodeId === "unplaced" ? isLoose(s) : episodeId ? s.episode === episodeId : s.placed);
 if (!scenes.length) return new Response("No scenes here.", { status: 404 });
 
 const project = await getEntry("projects", projectId);
 const projectTitle = project?.data.title ?? projectId;
-const episodes = [...new Set(allScenes.map((s) => s.episode).filter(Boolean))];
-const episodeName = (id: string) => id.replace(/^episode-/, "Episode ");
+const known = (await getCollection("episodes", (e) => e.data.project.id === projectId)).sort(byEpisode);
+const ids = [...known.map((e) => e.id.split("/").pop() ?? ""), ...allScenes.map((s) => s.episode)];
+const episodes = [...new Set(ids)].filter((id) => allScenes.some((s) => id && s.episode === id));
+if (allScenes.some(isLoose)) episodes.push("unplaced");
+const episodeName = (id: string) => {
+  const episode = known.find((e) => e.id === `${projectId}/${id}`);
+  if (episode) return nameOf(episode);
+  return id === "unplaced" ? "Unplaced scenes" : id.replace(/^episode-/, "Episode ");
+};
 const view = episodeId ? episodeName(episodeId) : "Whole series";
 
 const types = [
@@ -79,7 +90,7 @@ const data = JSON.stringify(scenes.map(({ id, body, version }) => ({ id, body, v
             <h2>{episodeName(scene.episode)}</h2>
           )}
           <a href={`#${scene.id}`} data-link={scene.id}>
-            <span class="scenes-number">{scene.number}</span>{scene.title}
+            <span class="scenes-number">{episodeId !== "unplaced" && scene.number}</span>{scene.title}
           </a>
         </Fragment>
       ))}
@@ -94,7 +105,7 @@ const data = JSON.stringify(scenes.map(({ id, body, version }) => ({ id, body, v
           )}
           <section id={scene.id} class="scene-part">
             <div class="scene-label">
-              <span>{scene.number}. {scene.title}</span>
+              <span>{episodeId !== "unplaced" && `${scene.number}. `}{scene.title}</span>
               <a href={`/scenes/${scene.id}`}>Scene details</a>
             </div>
             <div class="conflict" hidden>

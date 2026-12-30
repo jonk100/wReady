@@ -6,6 +6,7 @@ import Breadcrumb from "../../components/Breadcrumb.astro";
 import TensionGraph from "../../components/TensionGraph.astro";
 import PlotBeatCard from "../../components/collection-cards/PlotBeatCard.astro";
 import { extractTensionData } from "../../utils/tension";
+import { byScene, placeOf, sceneName } from "../../utils/order";
 
 /**
  * Generate static paths for plot pages
@@ -52,22 +53,21 @@ const relatedScenes = scenes.filter(scene =>
 
 // Sort scenes by episode and scene number
 const sortedScenes = await Promise.all(relatedScenes.map(async (scene) => {
-  let episodeNumber = 0;
+  let episodeNumber = Infinity;
   if (scene.data.episode) {
     const episode = await getEntry(scene.data.episode);
-    episodeNumber = episode?.data?.episodeNumber || 0;
+    episodeNumber = episode?.data?.episodeNumber || Infinity;
   }
   
   return {
     ...scene,
-    episodeNumber,
-    sceneNumber: parseInt(String(scene.data.sceneNumber)) || 0
+    episodeNumber
   };
 }));
 
 sortedScenes.sort((a, b) => {
   if (a.episodeNumber !== b.episodeNumber) return a.episodeNumber - b.episodeNumber;
-  return a.sceneNumber - b.sceneNumber;
+  return byScene(a, b);
 });
 
 // Get related beats for this plot
@@ -96,13 +96,10 @@ const childPlots = (await getCollection("plots")).filter(p =>
 // const plotTensionData = await extractTensionData(sortedBeats, plot.id, getEntry);
 
 // Create plot-specific tension data with E1S2B1 labels
-const plotSpecificTensionData = sortedBeats.map((beat, index) => {
+const plotSpecificTensionData = await Promise.all(sortedBeats.map(async (beat) => {
   const plotData = beat.data.plots?.find(p => p.plot.id === plot.id);
-  const scene = typeof beat.data.scene === 'string' ? beat.data.scene : beat.data.scene?.id || '';
-  
-  // Extract episode and scene numbers for E1S2 format
-  const episodeMatch = scene.match(/episode-(\d+)\/s(\d+)-/);
-  const sceneMatch = scene.match(/s(\d+)-/);
+  // Episode and scene numbers for E1S2 format
+  const place = await placeOf(beat.data.scene);
   
   // Get beat number for this plot from the plots array
   const beatNumber = plotData?.beatNumber || (() => {
@@ -113,10 +110,10 @@ const plotSpecificTensionData = sortedBeats.map((beat, index) => {
   })();
   
   let label = '';
-  if (episodeMatch && beatNumber) {
-    label = `E${episodeMatch[1]}S${episodeMatch[2]}B${beatNumber}`;
-  } else if (sceneMatch && beatNumber) {
-    label = `S${sceneMatch[1]}B${beatNumber}`;
+  if (place.episode && place.scene && beatNumber) {
+    label = `E${place.episode}S${place.scene}B${beatNumber}`;
+  } else if (place.scene && beatNumber) {
+    label = `S${place.scene}B${beatNumber}`;
   } else {
     label = beat.id.split('/').pop()?.replace(/\.(md|mdx)$/, '') || 'Unknown';
   }
@@ -127,7 +124,7 @@ const plotSpecificTensionData = sortedBeats.map((beat, index) => {
     overall: plotData?.tension || beat.data.tension || 0,
     timestamp: label
   };
-});
+}));
 
 // Debug logging for plot page
 console.log(`Plot Page Debug - ${plot.data.title}:`);
@@ -139,20 +136,16 @@ console.log('- Related beats:', sortedBeats.map(b => ({
 })));
 console.log('- Tension data:', plotSpecificTensionData);
 
-const beatTooltips = sortedBeats.map((beat) => {  
-  const sceneId = typeof beat.data.scene === 'string'
-    ? beat.data.scene
-    : beat.data.scene?.id || '';
-  const episodeMatch = sceneId.match(/episode-(\d+)\/s(\d+)-/);
-  const sceneMatch = sceneId.match(/s(\d+)-/);
+const beatTooltips = await Promise.all(sortedBeats.map(async (beat) => {
+  const place = await placeOf(beat.data.scene);
   const plotData = beat.data.plots?.find((p) => p.plot.id === plot.id);
   const tension = plotData?.tension ?? beat.data.tension ?? 0;
   
   return {
-    scene: `E${episodeMatch?.[1] || '?'}S${episodeMatch?.[2] || sceneMatch?.[1] || '?'}`,
+    scene: place.scene ? `E${place.episode ?? '?'}S${place.scene}` : 'Unplaced',
     tension
   };
-});
+}));
 ---
 
 <Layout title={`${plot.data.title} - Plots`}>
@@ -263,8 +256,8 @@ const beatTooltips = sortedBeats.map((beat) => {
               {sortedScenes.map((scene) => (
                 <li>
                   <a href={`/scenes/${scene.id.replace('src/content/scenes/', '').replace(/\.(md|mdx)$/, '')}`}>
-                    {scene.episodeNumber > 0 ? `Ep ${scene.episodeNumber}, ` : ''}
-                    Scene {scene.data.sceneNumber}: {scene.data.title}
+                    {Number.isFinite(scene.episodeNumber) ? `Ep ${scene.episodeNumber}, ` : ''}
+                    {sceneName(scene)}: {scene.data.title}
                   </a>
                 </li>
               ))}

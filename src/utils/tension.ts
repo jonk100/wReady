@@ -1,10 +1,23 @@
 import type { CollectionEntry } from "astro:content";
+import { placeOf } from "./order";
 
 export interface TensionDataPoint {
   label: string;
   tension: number;
   overall?: number;
   timestamp?: string;
+}
+
+/** Beats by scene, and in a scene by their own number. */
+async function inOrder(beats: CollectionEntry<"beats">[]): Promise<CollectionEntry<"beats">[]> {
+  const placed = await Promise.all(
+    beats.map(async (beat) => ({ beat, scene: (await placeOf(beat.data.scene)).scene ?? Infinity }))
+  );
+  return placed
+    .sort((a, b) =>
+      a.scene === b.scene ? (a.beat.data.beatNumber || 0) - (b.beat.data.beatNumber || 0) : a.scene - b.scene
+    )
+    .map(({ beat }) => beat);
 }
 
 /**
@@ -26,44 +39,8 @@ async function generateBeatLabel(beat: CollectionEntry<"beats">, getEntry: any):
     return 'b?';
   }
   
-  // If scene is a string, try to extract scene number from it
-  if (typeof beat.data.scene === 'string') {
-    const scene = beat.data.scene;
-    // Extract scene number from scene path like "her-majestys-displeasure/episode-1/s2-ceremony"
-    const sceneMatch = scene.match(/episode-(\d+)\/s(\d+)-/);
-    if (sceneMatch) {
-      const episodeNum = sceneMatch[1];
-      const sceneNum = sceneMatch[2];
-      console.log(`String scene extraction: ${scene} -> s${sceneNum}b${beatNumber}`);
-      return `s${sceneNum}b${beatNumber}`;
-    }
-    
-    // Fallback for other scene formats
-    const altSceneMatch = scene.match(/s(\d+)-/);
-    if (altSceneMatch) {
-      const sceneNum = altSceneMatch[1];
-      console.log(`Alt string scene extraction: ${scene} -> s${sceneNum}b${beatNumber}`);
-      return `s${sceneNum}b${beatNumber}`;
-    }
-    
-    console.log(`String scene fallback: ${scene} -> b${beatNumber}`);
-    return `b${beatNumber}`;
-  }
-  
-  // If scene is a reference, fetch the actual scene data and use its sceneNumber
-  if (beat.data.scene && typeof beat.data.scene === 'object' && beat.data.scene.id) {
-    try {
-      console.log(`Fetching scene data for: ${beat.data.scene.id}`);
-      const sceneData = await getEntry(beat.data.scene);
-      console.log(`Scene data fetched:`, sceneData?.data);
-      const sceneNum = sceneData?.data?.sceneNumber || 0;
-      console.log(`Object scene extraction: ${beat.data.scene.id} -> s${sceneNum}b${beatNumber}`);
-      return `s${sceneNum}b${beatNumber}`;
-    } catch (error) {
-      console.warn('Could not fetch scene data:', error);
-      return `b${beatNumber}`;
-    }
-  }
+  const { scene } = await placeOf(beat.data.scene);
+  if (scene) return `s${scene}b${beatNumber}`;
   
   console.log(`No scene found, fallback: b${beatNumber}`);
   return `b${beatNumber}`;
@@ -80,23 +57,7 @@ export async function extractTensionData(
   const tensionData: TensionDataPoint[] = [];
   
   // Sort beats by scene and beat number
-  const sortedBeats = beats.sort((a, b) => {
-    const aScene: string = typeof a.data.scene === 'string' ? a.data.scene : a.data.scene?.id || '';
-    const bScene: string = typeof b.data.scene === 'string' ? b.data.scene : b.data.scene?.id || '';
-    const aBeatNum = a.data.beatNumber || 0;
-    const bBeatNum = b.data.beatNumber || 0;
-    
-    // Extract scene numbers from scene IDs for proper numeric sorting
-    const aSceneMatch = aScene.match(/s(\d+)-/);
-    const bSceneMatch = bScene.match(/s(\d+)-/);
-    const aSceneNum = aSceneMatch ? parseInt(aSceneMatch[1]) : 0;
-    const bSceneNum = bSceneMatch ? parseInt(bSceneMatch[1]) : 0;
-    
-    if (aSceneNum !== bSceneNum) {
-      return aSceneNum - bSceneNum;
-    }
-    return aBeatNum - bBeatNum;
-  });
+  const sortedBeats = await inOrder(beats);
   
   for (const beat of sortedBeats) {
     const tension = beat.data.tension;
@@ -139,23 +100,7 @@ export async function extractAllPlotTensionData(
   const tensionData: TensionDataPoint[] = [];
   
   // Sort beats by scene and beat number
-  const sortedBeats = beats.sort((a, b) => {
-    const aScene: string = typeof a.data.scene === 'string' ? a.data.scene : a.data.scene?.id || '';
-    const bScene: string = typeof b.data.scene === 'string' ? b.data.scene : b.data.scene?.id || '';
-    const aBeatNum = a.data.beatNumber || 0;
-    const bBeatNum = b.data.beatNumber || 0;
-    
-    // Extract scene numbers from scene IDs for proper numeric sorting
-    const aSceneMatch = aScene.match(/s(\d+)-/);
-    const bSceneMatch = bScene.match(/s(\d+)-/);
-    const aSceneNum = aSceneMatch ? parseInt(aSceneMatch[1]) : 0;
-    const bSceneNum = bSceneMatch ? parseInt(bSceneMatch[1]) : 0;
-    
-    if (aSceneNum !== bSceneNum) {
-      return aSceneNum - bSceneNum;
-    }
-    return aBeatNum - bBeatNum;
-  });
+  const sortedBeats = await inOrder(beats);
   
   // Create data points for each beat
   for (const beat of sortedBeats) {
@@ -225,23 +170,7 @@ export async function extractEpisodeTensionData(
   });
   
   // Sort beats by scene and beat number
-  const sortedBeats = episodeBeats.sort((a, b) => {
-    const aScene: string = typeof a.data.scene === 'string' ? a.data.scene : a.data.scene?.id || '';
-    const bScene: string = typeof b.data.scene === 'string' ? b.data.scene : b.data.scene?.id || '';
-    const aBeatNum = a.data.beatNumber || 0;
-    const bBeatNum = b.data.beatNumber || 0;
-    
-    // Extract scene numbers from scene IDs for proper numeric sorting
-    const aSceneMatch = aScene.match(/s(\d+)-/);
-    const bSceneMatch = bScene.match(/s(\d+)-/);
-    const aSceneNum = aSceneMatch ? parseInt(aSceneMatch[1]) : 0;
-    const bSceneNum = bSceneMatch ? parseInt(bSceneMatch[1]) : 0;
-    
-    if (aSceneNum !== bSceneNum) {
-      return aSceneNum - bSceneNum;
-    }
-    return aBeatNum - bBeatNum;
-  });
+  const sortedBeats = await inOrder(episodeBeats);
   
   return extractAllPlotTensionData(sortedBeats, getEntry);
 }

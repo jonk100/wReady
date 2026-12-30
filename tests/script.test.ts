@@ -90,6 +90,14 @@ describe("saving", () => {
     await fs.rm(root, { recursive: true });
   });
 
+  it("lists scenes without a place after the others", async () => {
+    const { root, file } = await setup();
+    await fs.writeFile(path.join(path.dirname(file), "../bar.mdx"), '---\ntitle: "Bar"\nunplaced: 1\n---\n\na-One.\n');
+    const scenes = await listScenes("show", root);
+    assert.deepEqual(scenes.map((s) => [s.title, s.number, s.placed, s.episode]), [["Shed", 1, true, "episode-1"], ["Bar", 1, false, ""]]);
+    await fs.rm(root, { recursive: true });
+  });
+
   it("refuses names that lead out of the scenes folder", async () => {
     const { root, scene } = await setup();
     for (const id of ["../projects/show", "show/../../x", "/etc/passwd", "show", ""]) {

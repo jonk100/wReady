@@ -241,20 +241,52 @@ pub fn quoted(text: &str) -> String {
 
 /// Replaces the line of a field that is there already. `value` is written as it is.
 pub fn set_field(frontmatter: &str, key: &str, value: &str) -> String {
+    rename_field(frontmatter, key, key, value)
+}
+
+/// Replaces the line of a field that is there already with another field.
+fn rename_field(frontmatter: &str, old: &str, key: &str, value: &str) -> String {
     let mut done = false;
     frontmatter
         .split_inclusive('\n')
         .map(|line| {
-            let is_field = line
-                .strip_prefix(key)
-                .is_some_and(|rest| rest.starts_with(':'));
-            if done || !is_field {
+            if done || !is_field(line, old) {
                 return line.to_string();
             }
             done = true;
             format!("{key}: {value}\n")
         })
         .collect()
+}
+
+fn is_field(line: &str, key: &str) -> bool {
+    line.strip_prefix(key)
+        .is_some_and(|rest| rest.starts_with(':'))
+}
+
+/// Takes the line of a field away.
+pub fn drop_field(frontmatter: &str, key: &str) -> String {
+    let lines = frontmatter.split_inclusive('\n');
+    lines.filter(|line| !is_field(line, key)).collect()
+}
+
+/// Gives a field this value, in the place of any of the fields in `instead`. A field that
+/// says the same already keeps its line as it is.
+pub fn put_field(frontmatter: &str, key: &str, value: &str, instead: &[&str]) -> String {
+    let there = |key: &str| frontmatter.lines().any(|line| is_field(line, key));
+    let mut front = frontmatter.to_string();
+    if there(key) {
+        if field(frontmatter, key) != field(&format!("{key}: {value}"), key) {
+            front = set_field(frontmatter, key, value);
+        }
+    } else if let Some(old) = instead.iter().find(|old| there(old)) {
+        front = rename_field(frontmatter, old, key, value);
+    } else if let Some(end) = frontmatter.trim_end().rfind("\n---") {
+        front.insert_str(end + 1, &format!("{key}: {value}\n"));
+    }
+    instead
+        .iter()
+        .fold(front, |front, old| drop_field(&front, old))
 }
 
 /// `INT`, `EXT` or `INT/EXT`, and the time of day, as far as a heading says them.

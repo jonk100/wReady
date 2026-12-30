@@ -11,6 +11,7 @@ import Dialogue from "../../../../components/screenplay/Dialogue.astro";
 import Parenthetical from "../../../../components/screenplay/Parenthetical.astro";
 import Transition from "../../../../components/screenplay/Transition.astro";
 import ActBreak from "../../../../components/screenplay/ActBreak.astro";
+import { byScene } from "../../../../utils/order";
 
 /**
  * Generate static paths for episodes
@@ -64,7 +65,7 @@ const episodeScenes = allScenes.filter(scene =>
 );
 
 // Sort scenes by scene number
-const sortedScenes = episodeScenes.sort((a, b) => a.data.sceneNumber - b.data.sceneNumber);
+const sortedScenes = episodeScenes.sort(byScene);
 
 // Resolve character references for all scenes
 const scenesWithCharacters = await Promise.all(
@@ -115,7 +116,7 @@ const scenesWithCharacters = await Promise.all(
       )}
       
       <div class="episode-meta">
-        <span class="episode-number">Episode {episode.data.episodeNumber}</span>
+        <span class="episode-number">{episode.data.episodeNumber ? `Episode ${episode.data.episodeNumber}` : "Unplaced"}</span>
         <span class="scene-count">{sortedScenes.length} Scenes</span>
         <span class="status">{episode.data.status}</span>
         
@@ -133,7 +134,7 @@ const scenesWithCharacters = await Promise.all(
     ) : (
       <div class="episode-content print-screenplay-container">
         {scenesWithCharacters.map((scene, index) => (
-          <div class="scene-section" id={`scene-${scene.data?.sceneNumber || 'unknown'}`}>
+          <div class="scene-section" id={`scene-${scene.data.sceneNumber ?? scene.data.unplaced}`}>
             <div class="scene-header no-print">
               <h2>
                 <a href={`/scenes/${scene.id.replace('src/content/scenes/', '').replace(/\.(md|mdx)$/, '')}`}>
@@ -142,7 +143,7 @@ const scenesWithCharacters = await Promise.all(
               </h2>
               
               <div class="scene-meta">
-                <span class="scene-num">S{scene.data?.sceneNumber || 'Unknown'}</span>
+                <span class="scene-num">S{scene.data.sceneNumber ?? scene.data.unplaced}</span>
                 <span class="int-ext">{scene.data?.intOrExt || 'Unknown'}</span>
                 
                 {scene.location && scene.location.length > 0 && scene.location.filter(loc => loc && loc.id).length > 0 && (() => {

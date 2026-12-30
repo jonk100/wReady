@@ -278,7 +278,8 @@ const episodes = defineCollection({
   schema: z.object({
     title: z.string(),
     project: reference("projects"),
-    episodeNumber: z.number().int().positive(),
+    /** Its place in the series. Without one it has no place yet. */
+    episodeNumber: z.number().int().positive().optional(),
     logline: z.string().optional(),
     status: z
       .enum(["outline", "first-draft", "revised", "locked"])
@@ -321,7 +322,10 @@ const scenes = defineCollection({
     project: reference("projects"),
     episode: reference("episodes").optional(),
     sequence: reference("sequences").optional(),
-    sceneNumber: z.number().int().positive(),
+    /** Its place in the script. A scene that has no place yet has `unplaced` instead. */
+    sceneNumber: z.number().int().positive().optional(),
+    /** The order of the scenes that have no place yet, among themselves or in their episode. */
+    unplaced: z.number().int().positive().optional(),
     intOrExt: z.enum(["INT", "EXT", "INT/EXT"]),
     location: z.array(reference("locations")).default([]),
     timeOfDay: z

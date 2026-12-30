@@ -12,6 +12,8 @@ export interface SceneFile {
   id: string;
   title: string;
   number: number;
+  /** Whether it has a place in the script, or only in its episode or among the unplaced. */
+  placed: boolean;
   episode: string;
   body: string;
   version: string;
@@ -43,14 +45,15 @@ export async function listScenes(project: string, root = defaultRoot()): Promise
       return {
         id: `${project}/${name.replace(/\.mdx$/, "").split(path.sep).join("/")}`,
         title: String(data.title ?? "Untitled"),
-        number: Number(data.sceneNumber ?? 0),
+        number: Number(data.sceneNumber ?? data.unplaced ?? 0),
+        placed: data.unplaced === undefined,
         episode: String(data.episode ?? "").split("/").pop() ?? "",
         body: splitFile(raw).body,
         version: versionOf(raw),
       };
     }),
   );
-  return scenes.sort((a, b) => a.number - b.number || a.id.localeCompare(b.id));
+  return scenes.sort((a, b) => Number(b.placed) - Number(a.placed) || a.number - b.number || a.id.localeCompare(b.id));
 }
 
 /**

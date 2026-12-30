@@ -5,6 +5,7 @@ import type { CollectionEntry } from "astro:content";
 import Breadcrumb from "../../components/Breadcrumb.astro";
 import TableOfContents from "../../components/TableOfContents.astro";
 import CharacterLines from "../../components/projects/screenplays/stats/CharacterLines.astro";
+import { byScene, sceneName } from "../../utils/order";
 
 /**
  * Generate static paths for character pages
@@ -50,11 +51,7 @@ const relatedScenes = scenes.filter(scene =>
 );
 
 // Sort scenes by number
-const sortedScenes = relatedScenes.sort((a, b) => {
-  const aNum = parseInt(String(a.data.sceneNumber)) || 0;
-  const bNum = parseInt(String(b.data.sceneNumber)) || 0;
-  return aNum - bNum;
-});
+const sortedScenes = relatedScenes.sort(byScene);
 
 const characterId = character.id.replace(`${project}/`, '');
 const characterSlug = characterId;
@@ -136,7 +133,7 @@ const characterSlug = characterId;
               {sortedScenes.map((scene) => (
                 <li>
                   <a href={`/scenes/${scene.id.replace('src/content/scenes/', '').replace(/\.(md|mdx)$/, '')}`}>
-                    Scene {scene.data.sceneNumber}: {scene.data.title}
+                    {sceneName(scene)}: {scene.data.title}
                   </a>
                 </li>
               ))}

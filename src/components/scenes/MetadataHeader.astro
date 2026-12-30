@@ -24,18 +24,20 @@ const {
   <div class="header-top">
     <h1>{scene.data.title}</h1>
     <div class="header-actions">
-      <a class="btn-edit" href={`/write/${project}${scene.data.episode ? `/${scene.data.episode.id.split("/").pop()}` : ""}#${scene.id}`}>Write</a>
+      <a class="btn-edit" href={`/write/${project}${scene.data.episode ? `/${scene.data.episode.id.split("/").pop()}` : scene.data.unplaced ? "/unplaced" : ""}#${scene.id}`}>Write</a>
       <button class="btn-edit" id="edit-scene-btn">Edit Scene</button>
     </div>
   </div>
 
   <div class="meta">
-    {episodeNumber && episodeFilterValue && (
+    {episodeFilterValue && (
       <a href={`/projects/${project}/scenes?episode=${encodeURIComponent(episodeFilterValue)}`} class="episode">
-        E{episodeNumber}
+        {episodeNumber ? `E${episodeNumber}` : episodeFilterValue}
       </a>
     )}
-    <span class="scene-num">S{scene.data.sceneNumber}</span>
+    {(scene.data.sceneNumber || scene.data.episode) && (
+      <span class="scene-num">{scene.data.sceneNumber ? `S${scene.data.sceneNumber}` : "Unplaced"}</span>
+    )}
 
     <span class="int-ext">{scene.data.intOrExt}</span>
 

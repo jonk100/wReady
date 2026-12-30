@@ -39,9 +39,9 @@ if (episode) {
 } else if (sceneStart !== undefined || sceneEnd !== undefined) {
   scenes = scenes.filter((s) => {
     const n = s.data.sceneNumber;
-    const afterStart = sceneStart === undefined || n >= sceneStart;
-    const beforeEnd = sceneEnd === undefined || n <= sceneEnd;
-    return afterStart && beforeEnd;
+    const afterStart = sceneStart === undefined || (n ?? 0) >= sceneStart;
+    const beforeEnd = sceneEnd === undefined || (n ?? 0) <= sceneEnd;
+    return n !== undefined && afterStart && beforeEnd;
   });
 }
 

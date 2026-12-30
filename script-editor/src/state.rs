@@ -13,7 +13,7 @@ use tokio::task::spawn_blocking;
 use tokio::time::{sleep, timeout};
 
 use crate::blocks::{self, Block, From, Kind, Source};
-use crate::files::{Library, NEW_SCENE, Order, Saved, SceneFile};
+use crate::files::{Episode, EpisodePlace, Library, NEW_SCENE, Order, Saved, SceneFile, UNPLACED};
 use crate::insight::{self, Insight, Moment, Notes, Parts, SceneLines};
 use crate::pages::{self, Part};
 use crate::profiles::{self, Change as Addition, Profile, Sort};
@@ -173,12 +173,20 @@ pub enum Undo {
     },
 }
 
-/// How to go back to an earlier order of the scenes.
+#[derive(Clone, PartialEq)]
+enum Deleted {
+    Scene(String),
+    Episode(String),
+}
+
+/// How to go back to an earlier order of the scenes and episodes.
 #[derive(Clone, PartialEq)]
 pub struct EarlierOrder {
     order: Order,
-    /// A deleted scene to bring back.
-    restore: Option<String>,
+    /// Every episode there was, also without a place.
+    known: Vec<String>,
+    /// What was deleted, to bring back.
+    restore: Option<Deleted>,
     /// The message of the delete before this one, to show again after undoing this one.
     earlier: Option<Box<Notice>>,
 }
@@ -315,6 +323,17 @@ pub enum Drawer {
 pub enum Form {
     AddAfter(String),
     Rename(String),
+    RenameEpisode(String),
+    /// A scene or an episode without a place, in the list of scenes.
+    NewUnplaced,
+    NewUnplacedEpisode,
+}
+
+/// What is being moved.
+#[derive(Clone, PartialEq)]
+pub enum Moving {
+    Scene(String),
+    Episode(String),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -333,14 +352,16 @@ pub struct App {
     /// Every script with its title, as they were when the list was opened.
     pub scripts: Signal<Vec<(String, String)>>,
     pub scenes: Signal<Vec<Scene>>,
-    /// The episode in view, or nothing for the whole script.
+    /// Whether the script has no episodes.
+    pub film: Signal<bool>,
+    pub episodes: Signal<Vec<Episode>>,
+    /// The episode in view, [`UNPLACED`], or nothing for everything that has a place.
     pub view: Signal<String>,
     pub at: Signal<Option<At>>,
     pub notes: Signal<Notes>,
     pub notice: Signal<Option<Notice>>,
     pub form: Signal<Option<Form>>,
-    /// The scene that is being moved.
-    pub moving: Signal<Option<String>>,
+    pub moving: Signal<Option<Moving>>,
     pub marking: Signal<Option<Marking>>,
     pub drawer: Signal<Option<Drawer>>,
     pub shelf: Signal<Option<Shelf>>,
@@ -357,11 +378,30 @@ fn run(work: impl Future<Output = ()> + 'static) {
     dioxus::core::spawn_forever(work);
 }
 
-pub fn episode_name(id: &str) -> String {
-    match id.strip_prefix("episode-") {
-        Some(number) => format!("Episode {number}"),
-        None => id.to_string(),
+/// Whether a scene is part of what is in view.
+pub fn in_view(episodes: &[Episode], view: &str, episode: &str) -> bool {
+    if view.is_empty() {
+        has_place(episodes, episode)
+    } else {
+        view == episode
     }
+}
+
+/// Whether the scenes of this episode count as part of the script.
+pub fn has_place(episodes: &[Episode], episode: &str) -> bool {
+    let number = |other: &Episode| other.id == episode && other.number.is_some();
+    episode.is_empty() || episodes.iter().any(number)
+}
+
+/// The view, or the start of the script when there is nothing of that name any more.
+fn view_or_first(view: Option<String>, episodes: &[Episode], scenes: &[Scene]) -> String {
+    let is_there = |view: &String| {
+        view.is_empty()
+            || episodes.iter().any(|episode| episode.id == *view)
+            || scenes.iter().any(|scene| scene.file.episode == *view)
+    };
+    let first = || scenes.first().map(|scene| scene.file.episode.clone());
+    view.filter(is_there).or_else(first).unwrap_or_default()
 }
 
 #[cfg(target_os = "android")]
@@ -420,27 +460,11 @@ fn write_own(path: &Path, text: &str) -> std::io::Result<()> {
     std::fs::rename(&half, path)
 }
 
-/// The order of the scenes with one of them somewhere else: before another scene, or at the
-/// end of an episode.
-fn moved(mut order: Order, id: &str, episode: &str, before: Option<&str>) -> Order {
-    order.retain(|(other, _)| other != id);
-    let at = match before {
-        Some(before) => order.iter().position(|(other, _)| other == before),
-        None => order
-            .iter()
-            .rposition(|(_, other)| other == episode)
-            .map(|last| last + 1),
-    };
-    order.insert(
-        at.unwrap_or(order.len()),
-        (id.to_string(), episode.to_string()),
-    );
-    order
-}
-
 /// A script as it is in its files, opened where it was left.
 struct Opened {
     title: String,
+    film: bool,
+    episodes: Vec<Episode>,
     scenes: Vec<Scene>,
     view: String,
     at: Option<At>,
@@ -448,7 +472,8 @@ struct Opened {
 }
 impl Opened {
     fn read(library: &Library, project: &str) -> Result<Opened> {
-        let mut scenes: Vec<Scene> = library.list(project)?.into_iter().map(Scene::new).collect();
+        let contents = library.contents(project)?;
+        let mut scenes: Vec<Scene> = contents.scenes.into_iter().map(Scene::new).collect();
         for scene in &mut scenes {
             scene.spare = library.has_spare(&scene.file.id);
         }
@@ -456,14 +481,13 @@ impl Opened {
 
         let place = Places::read().places.remove(project);
         let (view, at) = place.unzip();
-        let first = scenes[0].file.episode.clone();
-        let view = view
-            .filter(|view| view.is_empty() || scenes.iter().any(|s| &s.file.episode == view))
-            .unwrap_or(first);
+        let view = view_or_first(view, &contents.episodes, &scenes);
         let at = at.filter(|id| scenes.iter().any(|s| &s.file.id == id));
         Ok(Opened {
             title: library.title(project),
             notes: library.notes(project),
+            film: contents.film,
+            episodes: contents.episodes,
             scenes,
             view,
             at: at.map(|id| At {
@@ -501,6 +525,8 @@ impl App {
             project: Signal::new(project),
             scripts: Signal::new(scripts),
             page: CopyValue::new(None),
+            film: Signal::new(opened.film),
+            episodes: Signal::new(opened.episodes),
             scenes: Signal::new(opened.scenes),
             view: Signal::new(opened.view),
             at: Signal::new(opened.at),
@@ -531,10 +557,21 @@ impl App {
         rows.collect()
     }
 
-    /// Whether the script has no episodes.
-    pub fn film(self) -> bool {
-        let scenes = self.scenes.read();
-        scenes.iter().all(|scene| scene.file.episode.is_empty())
+    /// What the episode or the list in view is called: its short and its full name. A film
+    /// needs none.
+    pub fn view_name(self) -> Option<(String, String)> {
+        let view = self.view.read();
+        let both = |name: &str| Some((name.to_string(), name.to_string()));
+        match view.as_str() {
+            "" if *self.film.read() => None,
+            "" => both("Whole series"),
+            UNPLACED => both("Unplaced scenes"),
+            view => {
+                let episodes = self.episodes.read();
+                let episode = episodes.iter().find(|episode| episode.id == view)?;
+                Some((episode.name(), episode.full_name()))
+            }
+        }
     }
 
     pub fn health(self) -> (Health, String) {
@@ -563,9 +600,18 @@ impl App {
         let Some(at) = at.as_ref() else {
             return Insight::default();
         };
-        let scenes = self.scenes.read();
+        let (scenes, episodes) = (self.scenes.read(), self.episodes.read());
+        let own = scenes.iter().find(|scene| scene.file.id == at.id);
+        let own = own.map_or("", |scene| scene.file.episode.as_str());
+        // Without a place it only counts for whoever is writing it
+        let counts = |scene: &&Scene| {
+            scene.file.id == at.id
+                || has_place(&episodes, &scene.file.episode)
+                || (own != UNPLACED && scene.file.episode == own)
+        };
         let scenes: Vec<SceneLines> = scenes
             .iter()
+            .filter(counts)
             .map(|scene| SceneLines {
                 id: &scene.file.id,
                 number: scene.file.number,
@@ -573,23 +619,27 @@ impl App {
                 blocks: &scene.blocks,
             })
             .collect();
-        insight::look(&scenes, &self.notes.read(), &at.id, at.line)
+        let placed = |episode: &str| has_place(&episodes, episode);
+        insight::look(&scenes, &self.notes.read(), &at.id, at.line, placed)
     }
 
     /// The scenes in view, ready to print.
     fn with_parts<T>(self, work: impl FnOnce(&[Part]) -> T) -> T {
-        let scenes = self.scenes.read();
+        let (scenes, episodes) = (self.scenes.read(), self.episodes.read());
         let view = self.view.read();
         let mut shown = "";
         let mut parts = Vec::new();
         for scene in scenes
             .iter()
-            .filter(|s| view.is_empty() || s.file.episode == *view)
+            .filter(|scene| in_view(&episodes, &view, &scene.file.episode))
         {
             let begins = view.is_empty() && scene.file.episode != shown;
             shown = &scene.file.episode;
+            let episode = episodes
+                .iter()
+                .find(|episode| begins && episode.id == shown);
             parts.push(Part {
-                episode: begins.then(|| episode_name(shown)),
+                episode: episode.map(Episode::full_name),
                 blocks: &scene.blocks,
             });
         }
@@ -702,7 +752,7 @@ impl App {
 
     /// Sends the whole script and goes to where it was left.
     fn load_all(self) {
-        let order = self.order();
+        let order = self.order().scenes;
         let ids: Vec<String> = order.into_iter().map(|(id, _)| id).collect();
         self.load(&ids);
         let place = self.at.peek().clone();
@@ -762,6 +812,8 @@ impl App {
         let App {
             project: mut own,
             mut title,
+            mut film,
+            mut episodes,
             mut scenes,
             mut view,
             mut at,
@@ -775,6 +827,8 @@ impl App {
         } = self;
         own.set(project);
         title.set(opened.title);
+        film.set(opened.film);
+        episodes.set(opened.episodes);
         scenes.set(opened.scenes);
         view.set(opened.view);
         at.set(opened.at);
@@ -811,14 +865,82 @@ impl App {
         });
     }
 
-    pub fn new_episode(self) {
+    /// Adds an episode after the last one, or one without a place when it has a title.
+    pub fn new_episode(self, title: String) {
         run(async move {
-            let added =
-                self.reorganise(|library, project, order| library.new_episode(project, &order));
+            let title = title.trim().to_string();
+            let added = self.reorganise(move |library, project, order| {
+                library.new_episode(project, order, &title)
+            });
             if let Some((scene, episode)) = added.await {
                 self.show(episode);
                 self.close_drawer();
                 self.tell(json!({ "go": { "id": scene, "end": true } }));
+            }
+        });
+    }
+
+    pub fn rename_episode(self, id: String, title: String) {
+        run(async move {
+            let known = self.episodes.peek().iter().find(|ep| ep.id == id).cloned();
+            let Some(mut episode) = known else {
+                return;
+            };
+            episode.title = title.trim().to_string();
+            self.reorganise(move |library, project, _| library.rename_episode(project, &episode))
+                .await;
+        });
+    }
+
+    /// Gives an episode another place in the series, or none. The others are numbered again.
+    pub fn move_episode(self, id: String, place: EpisodePlace) {
+        run(async move {
+            let own = id.clone();
+            let done = self.reorganise(move |library, project, order| {
+                let mut next = order.clone();
+                next.put_episode(&own, &place);
+                library.arrange(project, &next)?;
+                Ok(order)
+            });
+            let Some(order) = done.await else {
+                return;
+            };
+            let episode = self.episodes.peek().iter().find(|ep| ep.id == id).cloned();
+            let Some(episode) = episode else {
+                return;
+            };
+            let name = match episode.title.as_str() {
+                "" => "It".to_string(),
+                title => format!("“{title}”"),
+            };
+            let text = match episode.number {
+                Some(number) => format!("{name} is now episode {number}."),
+                None => format!("{name} has no place in the series now."),
+            };
+            self.say_with_undo(text, order, None, None);
+            self.close_drawer();
+            self.show(id);
+        });
+    }
+
+    /// Takes away an episode that has no scenes.
+    pub fn delete_episode(self, id: String) {
+        run(async move {
+            let known = self.episodes.peek().iter().find(|ep| ep.id == id).cloned();
+            let name = known.map(|episode| episode.full_name()).unwrap_or_default();
+            let gone = id.clone();
+            let done = self.reorganise(move |library, project, order| {
+                let full = order.scenes.iter().any(|(_, episode)| *episode == gone);
+                anyhow::ensure!(!full, "there are scenes in it");
+                library.delete_episode(project, &gone)?;
+                let mut left = order.clone();
+                left.put_episode(&gone, &EpisodePlace::None);
+                library.arrange(project, &left)?;
+                Ok(order)
+            });
+            if let Some(order) = done.await {
+                let text = format!("“{name}” is deleted.");
+                self.say_with_undo(text, order, Some(Deleted::Episode(id)), None);
             }
         });
     }
@@ -853,8 +975,7 @@ impl App {
         let Some(episode) = episode else {
             return;
         };
-        let hidden = !self.view.peek().is_empty() && *self.view.peek() != episode;
-        if hidden {
+        if !in_view(&self.episodes.peek(), &self.view.peek(), &episode) {
             self.show(episode);
         }
         self.go(id);
@@ -987,7 +1108,9 @@ impl App {
                     scene.file.raw = file.raw;
                     scene.conflict = None;
                 } else {
-                    scene.take(file);
+                    // Only the whole script tells which list a scene without an episode is in
+                    let episode = scene.file.episode.clone();
+                    scene.take(SceneFile { episode, ..file });
                 }
             });
             if keep_mine {
@@ -1025,12 +1148,15 @@ impl App {
         let (library, project) = (self.library.read().clone(), self.project.peek().clone());
         let own = project.clone();
         let read = spawn_blocking(move || {
-            let files = library.list(&project).ok()?;
-            let spares = files.iter().filter(|file| library.has_spare(&file.id));
+            let contents = library.contents(&project).ok()?;
+            let spares = contents
+                .scenes
+                .iter()
+                .filter(|file| library.has_spare(&file.id));
             let spares: Vec<String> = spares.map(|file| file.id.clone()).collect();
-            Some((files, spares, library.notes(&project)))
+            Some((contents, spares, library.notes(&project)))
         });
-        let Ok(Some((files, spares, notes))) = read.await else {
+        let Ok(Some((contents, spares, notes))) = read.await else {
             return; // Saving reports it when the files can't be reached
         };
         if *self.project.peek() != own {
@@ -1040,6 +1166,9 @@ impl App {
             let mut own = self.notes;
             own.set(notes);
         }
+        // The view of an episode that is gone moves on once the scenes are known
+        self.take_episodes(contents.film, contents.episodes);
+        let files = contents.scenes;
         let spare = |scene: &Scene| spares.contains(&scene.file.id);
         if self
             .scenes
@@ -1063,9 +1192,14 @@ impl App {
             scenes.len() != files.len() || scenes.iter().zip(&files).any(|(a, b)| a.file != *b)
         };
         if !differs {
-            return;
+            return self.keep_view();
         }
 
+        let place: BTreeMap<String, usize> = files
+            .iter()
+            .enumerate()
+            .map(|(index, file)| (file.id.clone(), index))
+            .collect();
         let mut load = Vec::new();
         {
             let mut scenes = self.scenes;
@@ -1097,19 +1231,68 @@ impl App {
                     }
                 }
             }
-            scenes.sort_by(|a, b| (a.file.number, &a.file.id).cmp(&(b.file.number, &b.file.id)));
+            // One with unsaved words whose file is gone comes last
+            scenes.sort_by_key(|scene| place.get(&scene.file.id).copied().unwrap_or(usize::MAX));
         }
+        self.keep_view();
         self.load(&load);
+    }
+
+    fn take_episodes(self, film: bool, episodes: Vec<Episode>) {
+        let (mut own_film, mut own) = (self.film, self.episodes);
+        if *own_film.peek() != film {
+            own_film.set(film);
+        }
+        if *own.peek() != episodes {
+            own.set(episodes);
+        }
+    }
+
+    /// Goes to the start when what was in view is gone.
+    fn keep_view(self) {
+        let view = self.view.peek().clone();
+        let next = view_or_first(
+            Some(view.clone()),
+            &self.episodes.peek(),
+            &self.scenes.peek(),
+        );
+        if next != view {
+            self.show(next);
+        }
     }
 
     /* ── Adding, moving, naming and deleting scenes ── */
 
     fn order(self) -> Order {
-        let scenes = self.scenes.peek();
-        scenes
-            .iter()
-            .map(|s| (s.file.id.clone(), s.file.episode.clone()))
-            .collect()
+        let (scenes, episodes) = (self.scenes.peek(), self.episodes.peek());
+        let placed = episodes.iter().filter(|episode| episode.number.is_some());
+        Order {
+            episodes: placed.map(|episode| episode.id.clone()).collect(),
+            scenes: scenes
+                .iter()
+                .map(|s| (s.file.id.clone(), s.file.episode.clone()))
+                .collect(),
+        }
+    }
+
+    fn say_with_undo(
+        self,
+        text: String,
+        order: Order,
+        restore: Option<Deleted>,
+        earlier: Option<Box<Notice>>,
+    ) {
+        let mut notice = self.notice;
+        let episodes = self.episodes.peek();
+        notice.set(Some(Notice {
+            text,
+            undo: Some(Undo::Scenes(EarlierOrder {
+                order,
+                known: episodes.iter().map(|ep| ep.id.clone()).collect(),
+                restore,
+                earlier,
+            })),
+        }));
     }
 
     /// Changes the scene files with everything saved and up to date, and shows the result.
@@ -1146,7 +1329,8 @@ impl App {
         }
     }
 
-    pub fn add_after(self, after: String, title: String, heading: String) {
+    /// Adds a scene after another one, or else to the ones without a place.
+    pub fn add_scene(self, after: Option<String>, title: String, heading: String) {
         run(async move {
             let title = if title.trim().is_empty() {
                 NEW_SCENE.into()
@@ -1157,14 +1341,31 @@ impl App {
                 "" => "INT.".to_string(),
                 heading => heading.to_string(),
             };
-            let added = self.reorganise(move |library, project, mut order| {
-                let index = order.iter().position(|(id, _)| *id == after);
-                let index = index.ok_or_else(|| anyhow::anyhow!("the scene before it is gone"))?;
-                let episode = order[index].1.clone();
-                let id = library.create(project, &episode, index as u32 + 2, &title, &heading)?;
-                order.insert(index + 1, (id.clone(), episode));
-                library.arrange(project, &order)?;
-                Ok(id)
+            let added = self.reorganise(move |library, project, order| {
+                let (episode, before) = match after {
+                    None => (UNPLACED.to_string(), None),
+                    Some(after) => {
+                        let known = order.scenes.iter().find(|(id, _)| *id == after);
+                        let known =
+                            known.ok_or_else(|| anyhow::anyhow!("the scene before it is gone"))?;
+                        (known.1.clone(), order.next(&after))
+                    }
+                };
+                let before = before.as_deref();
+                library.add_scene(project, order, &episode, before, &title, &heading)
+            });
+            if let Some(id) = added.await {
+                self.visit(&id);
+                self.tell(json!({ "go": { "id": id, "end": true } }));
+            }
+        });
+    }
+
+    /// Adds a scene to an episode that has none.
+    pub fn add_first(self, episode: String) {
+        run(async move {
+            let added = self.reorganise(move |library, project, order| {
+                library.add_scene(project, order, &episode, None, NEW_SCENE, "INT.")
             });
             if let Some(id) = added.await {
                 self.tell(json!({ "go": { "id": id, "end": true } }));
@@ -1183,12 +1384,13 @@ impl App {
         });
     }
 
-    /// Puts a scene before another one, or at the end of an episode.
+    /// Puts a scene before another one, or at the end of an episode or of the unplaced ones.
     pub fn move_to(self, id: String, episode: String, before: Option<String>) {
         run(async move {
             let (scene, to) = (id.clone(), episode.clone());
             let done = self.reorganise(move |library, project, order| {
-                let next = moved(order.clone(), &scene, &to, before.as_deref());
+                let mut next = order.clone();
+                next.put(&scene, &to, before.as_deref());
                 library.arrange(project, &next)?;
                 Ok(order)
             });
@@ -1199,23 +1401,18 @@ impl App {
             let Some(row) = rows.iter().find(|row| row.id == id) else {
                 return;
             };
-            let mut notice = self.notice;
-            notice.set(Some(Notice {
-                text: match episode.as_str() {
-                    "" => format!("“{}” is now scene {}.", row.title, row.number),
-                    episode => format!(
-                        "“{}” is now scene {}, in {}.",
-                        row.title,
-                        row.number,
-                        episode_name(episode)
-                    ),
-                },
-                undo: Some(Undo::Scenes(EarlierOrder {
-                    order,
-                    restore: None,
-                    earlier: None,
-                })),
-            }));
+            let title = &row.title;
+            let episodes = self.episodes.peek().clone();
+            let to = episodes.iter().find(|other| other.id == episode);
+            let text = match to {
+                None if episode == UNPLACED => format!("“{title}” has no place in the script now."),
+                None => format!("“{title}” is now scene {}.", row.number),
+                Some(to) if to.number.is_some() => {
+                    format!("“{title}” is now scene {}, in {}.", row.number, to.name())
+                }
+                Some(to) => format!("“{title}” is now in “{}”.", to.name()),
+            };
+            self.say_with_undo(text, order, None, None);
             self.visit(&id);
         });
     }
@@ -1236,11 +1433,8 @@ impl App {
             let done = self.reorganise(move |library, project, order| {
                 let beats = library.beats_of(&gone);
                 library.delete(&gone)?;
-                let left: Order = order
-                    .iter()
-                    .filter(|(id, _)| *id != gone)
-                    .cloned()
-                    .collect();
+                let mut left = order.clone();
+                left.scenes.retain(|(id, _)| *id != gone);
                 library.arrange(project, &left)?;
                 Ok((order, beats))
             });
@@ -1252,15 +1446,8 @@ impl App {
                 1 => " One beat still belongs to it.".to_string(),
                 beats => format!(" {beats} beats still belong to it."),
             };
-            let mut notice = self.notice;
-            notice.set(Some(Notice {
-                text: format!("“{}” is deleted.{beats}", title.unwrap_or_default()),
-                undo: Some(Undo::Scenes(EarlierOrder {
-                    order,
-                    restore: Some(id),
-                    earlier,
-                })),
-            }));
+            let text = format!("“{}” is deleted.{beats}", title.unwrap_or_default());
+            self.say_with_undo(text, order, Some(Deleted::Scene(id)), earlier);
         });
     }
 
@@ -1287,27 +1474,34 @@ impl App {
         run(async move {
             let (restore, earlier) = (undo.restore.clone(), undo.earlier.clone());
             let done = self.reorganise(move |library, project, now| {
-                if let Some(id) = &undo.restore {
-                    library.restore(id)?;
+                match &undo.restore {
+                    Some(Deleted::Scene(id)) => library.restore(id)?,
+                    Some(Deleted::Episode(id)) => library.restore_episode(project, id)?,
+                    None => {}
                 }
-                let gone = |id: &String| {
-                    Some(id) != undo.restore.as_ref() && !now.iter().any(|(other, _)| other == id)
-                };
                 let mut order = undo.order;
-                order.retain(|(id, _)| !gone(id));
-                // Scenes that appeared since, such as from the other computer
-                for (id, episode) in &now {
-                    if !order.iter().any(|(other, _)| other == id) {
-                        order = moved(order, id, episode, None);
+                // What is gone since, and what appeared, such as from the other computer
+                order.scenes.retain(|(id, _)| {
+                    now.scenes.iter().any(|(other, _)| other == id)
+                        || matches!(&undo.restore, Some(Deleted::Scene(back)) if back == id)
+                });
+                for (id, episode) in &now.scenes {
+                    if !order.scenes.iter().any(|(other, _)| other == id) {
+                        order.put(id, episode, None);
                     }
+                }
+                for id in now.episodes.iter().filter(|id| !undo.known.contains(id)) {
+                    order.put_episode(id, &EpisodePlace::Last);
                 }
                 library.arrange(project, &order)
             });
             if done.await.is_none() {
                 return;
             }
-            if let Some(id) = restore {
-                self.go(&id);
+            match restore {
+                Some(Deleted::Scene(id)) => self.visit(&id),
+                Some(Deleted::Episode(id)) => self.show(id),
+                None => {}
             }
             let mut notice = self.notice;
             notice.set(earlier.map(|earlier| *earlier));
@@ -1661,17 +1855,11 @@ impl App {
     /// highlighted, and opens it or the folder.
     fn print(self, copies: Vec<Vec<String>>, in_folder: bool) {
         let title = self.title.read().clone();
-        let view = self.view.peek().clone();
-        let film = self.film();
-        let subtitle = match view.as_str() {
-            _ if film => String::new(),
-            "" => "Whole series".to_string(),
-            view => episode_name(view),
-        };
-        let name = if film {
+        let (short, subtitle) = self.view_name().unwrap_or_default();
+        let name = if short.is_empty() {
             title.clone()
         } else {
-            format!("{title} - {subtitle}")
+            format!("{title} - {short}")
         };
         let name = name.replace('/', "-");
         let cast = self.parts();
@@ -1747,30 +1935,4 @@ fn free_name(folder: &Path, name: &str, end: &str) -> PathBuf {
     }
     let mut numbered = (2..).map(|number| folder.join(format!("{name} ({number}){end}")));
     numbered.find(|path| !path.exists()).unwrap_or(first)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_scene_goes_before_another_or_to_the_end_of_an_episode() {
-        let order: Order = [("a", "1"), ("b", "1"), ("c", "2"), ("d", "2")]
-            .map(|(id, episode)| (id.to_string(), episode.to_string()))
-            .to_vec();
-        let ids = |order: Order| {
-            order
-                .into_iter()
-                .map(|(id, ep)| id + &ep)
-                .collect::<Vec<_>>()
-                .join(" ")
-        };
-        assert_eq!(
-            ids(moved(order.clone(), "d", "1", Some("b"))),
-            "a1 d1 b1 c2"
-        );
-        assert_eq!(ids(moved(order.clone(), "a", "1", None)), "b1 a1 c2 d2");
-        assert_eq!(ids(moved(order.clone(), "a", "2", None)), "b1 c2 d2 a2");
-        assert_eq!(ids(moved(order, "c", "2", Some("d"))), "a1 b1 c2 d2");
-    }
 }

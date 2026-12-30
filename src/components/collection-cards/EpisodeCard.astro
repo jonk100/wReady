@@ -29,7 +29,7 @@ const getBadgeColor = (status: string) => {
 };
 
 // Format episode number for display
-const episodeDisplay = `Episode ${data.episodeNumber}`;
+const episodeDisplay = data.episodeNumber ? `Episode ${data.episodeNumber}` : "Unplaced";
 
 // Create meta information
 const meta = [

@@ -27,12 +27,13 @@ Each script has one folder with everything that belongs to it: `src/content/scri
 Open **wReady Script** from the app menu. It opens where you left off, as one continuous screenplay, with a button for each episode and **All** for the whole series.
 
 - Click the script's title at the top left for the list of scripts. Pick another one to open it where you left it, or choose **New script** and say whether it is a series or one film. A film has no episodes.
-- **Add an episode**, under the list of scenes, adds one at the end of a series with an empty scene in it.
+- **Add an episode**, under the list of scenes, adds one at the end of a series with an empty scene in it. Above an episode are its title, **Rename episode** and **Move episode**, which puts it somewhere else in the series and numbers the others again. An episode without scenes also has **Delete episode**.
+- A scene or an episode can be written before it has a place. **Add an unplaced scene** and **Add an unplaced episode** are in the list **Unplaced**, under the other scenes. They are written like any other, but **All**, the page count, the PDF of the series and everyone's line counts leave them out. **Move** or **Move episode** gives one its place, or takes it away again. A film has unplaced scenes too.
 - Everything saves as you type, into the scene files in the script's `scenes` folder. Only the lines you change are rewritten. Closing the window saves first.
 - **Enter** starts the next line, **Tab** changes what kind of line it is, and so do the buttons in the bar. `INT.`, `EXT.`, `CUT TO:` and an opening bracket under a name are recognised as you type.
 - **Ctrl+Z** and **Ctrl+Shift+Z** undo and redo.
 - **Rename**, **Move**, **Add scene after** and **Delete** are above each scene. The later scenes are renumbered. A move or a delete can be undone with the button in the message; a deleted scene's file is kept in `.backups/deleted/`.
-- A scene's file name never changes, because beats point to it. The order is in each file's `sceneNumber`, and the episode in `episode`.
+- The file names of scenes and episodes never change, because other files point to them, so the file `episode-3.mdx` can be episode 4. The order is in each scene's `sceneNumber` and each episode's `episodeNumber`; `episode` says which episode a scene is in. A scene without a place has `unplaced` in the place of `sceneNumber`: its order in its episode or among the unplaced scenes. An episode without a place has no `episodeNumber`.
 - The panel to the right of the page follows the cursor. It shows:
   - the character you are writing dialogue for: their lines in this scene, in each episode and in the series, the scenes before and after this one where they speak, and who they share the most scenes with. Each time a character speaks counts as one line. `(V.O.)` and `(CONT'D)` don't matter, and the names come from `dialogue_name` and `name` in the script's `characters` folder;
   - everyone else's lines in the scene;
@@ -75,7 +76,7 @@ Building needs the Android tools in `~/Android/Sdk`, Java 25, `dx` (Dioxus) and 
 
 Open **wReady** from the app menu (or run `scripts/open-writer`). It starts the app on this computer if needed and opens the script editor at `http://localhost:5185/write/her-majestys-displeasure/episode-1`.
 
-- `/write/<project>/<episode>` shows one episode as a continuous screenplay; `/write/<project>` shows the whole series.
+- `/write/<project>/<episode>` shows one episode as a continuous screenplay; `/write/<project>` shows the whole series. Scenes without a place are at `/write/<project>/unplaced`, when there are any.
 - Everything saves as you type, into the scene files in the script's `scenes` folder. Only the lines you change are rewritten.
 - **Enter** starts the next line, **Tab** changes what kind of line it is, and so do the buttons in the bar. `INT.`, `EXT.`, `CUT TO:` and an opening bracket under a name are recognised as you type.
 - **Ctrl+Z** and **Ctrl+Shift+Z** undo and redo.

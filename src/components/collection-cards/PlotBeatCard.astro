@@ -7,6 +7,7 @@
  */
 
 import type { CollectionEntry } from "astro:content";
+import { placeOf } from "../../utils/order";
 
 interface Props {
   entry: CollectionEntry<"beats">;
@@ -18,21 +19,7 @@ const { data } = entry;
 // Get beat number from first plot if available
 const beatNumber = data.plots && data.plots.length > 0 ? data.plots[0].beatNumber : undefined;
 
-// Extract episode and scene numbers from scene reference
-const getSceneInfo = () => {
-  const scene = typeof data.scene === 'string' ? data.scene : data.scene?.id || '';
-  
-  // Match patterns like "episode-1/s13-the-journalist" or "s13-the-journalist"
-  const episodeMatch = scene.match(/episode-(\d+)\/s(\d+)-/);
-  const sceneMatch = scene.match(/s(\d+)-/);
-  
-  const episodeNum = episodeMatch ? episodeMatch[1] : null;
-  const sceneNum = episodeMatch ? episodeMatch[2] : (sceneMatch ? sceneMatch[1] : null);
-  
-  return { episodeNum, sceneNum };
-};
-
-const { episodeNum, sceneNum } = getSceneInfo();
+const { episode: episodeNum, scene: sceneNum } = await placeOf(data.scene);
 
 // Get tension from first plot if available
 const tension = data.plots && data.plots.length > 0 ? data.plots[0].tension : data.tension;

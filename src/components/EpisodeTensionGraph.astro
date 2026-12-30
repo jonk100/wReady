@@ -19,7 +19,7 @@ const allBeats = await getCollection("beats",
 );
 
 // Extract tension data for this specific episode
-const episodeTensionData = await extractEpisodeTensionData(allBeats, episode.data.episodeNumber.toString());
+const episodeTensionData = await extractEpisodeTensionData(allBeats, String(episode.data.episodeNumber));
 
 // Get all plots for this episode
 const episodePlots = episode.data.activePlots || [];

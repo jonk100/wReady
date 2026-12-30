@@ -9,6 +9,7 @@
 import type { CollectionEntry } from "astro:content";
 import { getEntry } from "astro:content";
 import BaseCard from "./BaseCard.astro";
+import { episodeOf } from "../../utils/order";
 
 interface Props {
   entry: CollectionEntry<"scenes">;
@@ -36,12 +37,8 @@ meta.push(data.intOrExt);
 meta.push(data.timeOfDay);
 
 // Add episode information to meta for filtering
-if (data.episode) {
-  const episodeRef = typeof data.episode === 'string' ? data.episode : data.episode.id;
-  const episodeMatch = episodeRef.match(/episode-(\d+)/i);
-  const episodeNumber = episodeMatch ? `Episode ${episodeMatch[1]}` : 'Unknown';
-  meta.push(episodeNumber);
-}
+const episode = await episodeOf(entry);
+if (episode) meta.push(episode);
 
 // Add resolved location names if available
 if (locationNames.length > 0) {
@@ -74,7 +71,7 @@ const badgeColor = data.status ? (statusColorMap[data.status] ?? "var(--status-d
 
 <BaseCard
   href={`/scenes/${entry.id}`}
-  title={`Scene ${data.sceneNumber} - ${data.title}`}
+  title={data.sceneNumber ? `Scene ${data.sceneNumber} - ${data.title}` : data.title}
   subtitle={data.synopsis}
   badge={data.status}
   badgeColor={badgeColor}

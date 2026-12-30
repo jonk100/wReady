@@ -114,6 +114,10 @@ button { padding: 0.25rem 0.5rem; border: 0; border-radius: 3px; background: non
 .scenes-row { color: var(--text-soft); }
 .scenes-row[data-moving="true"] { color: var(--text-bright); }
 .scenes-moving { margin: 0 0.5rem 0.5rem; color: var(--text-bright); line-height: 1.35; }
+.scenes-unplaced { margin-top: 1.25rem; padding-top: 0.25rem; border-top: 1px solid var(--line); }
+.scenes .scenes-draft { display: block; width: 100%; padding: 0.25rem 0.5rem 0.25rem 2.25rem; line-height: 1.35; text-align: left; }
+.scenes-draft small { display: block; color: var(--text-soft); font-size: 0.8125rem; }
+.scenes .scenes-unplaced .scenes-episode { display: block; margin-top: 0.5rem; }
 .scenes .scenes-cancel { margin-left: 0.5rem; border: 1px solid var(--line); }
 .scenes .place { display: block; width: calc(100% - 2.25rem); margin-left: 2.25rem; padding: 0.125rem 0.5rem; border: 1px dashed var(--line); font-size: 0.8125rem; text-align: left; }
 .scenes .place:hover { border-color: var(--accent); background: var(--bg-hover); color: var(--text-bright); }
@@ -133,7 +137,10 @@ button { padding: 0.25rem 0.5rem; border: 0; border-radius: 3px; background: non
 .paper button { color: inherit; }
 .episode-title { margin: 3rem 0; font: inherit; font-weight: 700; text-align: center; text-transform: uppercase; }
 .scene-part { margin-bottom: 2.5rem; scroll-margin-top: calc(var(--bar-height) + 1rem); }
-.scene-part:first-child .episode-title { margin-top: 0; }
+/* The first one in view */
+.scene-part:not(.scene-part:not([hidden]) ~ .scene-part) .episode-title { margin-top: 0; }
+.episode-title:has(+ .scene-label, + .scene-form) { margin-bottom: 0.5rem; }
+.scene-label.episode-label { margin-bottom: 1.25rem; }
 .scene-label, .scene-form, .conflict, .notice { font: 0.8125rem/1.4 "Atkinson", sans-serif; }
 .scene-label {
   display: flex;

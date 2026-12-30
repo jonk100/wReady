@@ -4,10 +4,15 @@
 //! and a folder for each kind of file, such as `scenes` and `threads`. An id leaves the kind
 //! out: the scene `show/episode-1/s1-shed` is `show/scenes/episode-1/s1-shed.mdx`.
 //!
-//! A scene's file name is only a name: other files point to it, so it never changes. The
-//! order of the script is in each file's `sceneNumber`, and its place in the series in
-//! `episode`.
+//! The file name of a scene or an episode is only a name: other files point to it, so it
+//! never changes. The order of the script is in each file's `sceneNumber` or `episodeNumber`,
+//! and a scene says in `episode` which one it is in.
+//!
+//! An episode without a number has no place in the series yet. Its scenes, and scenes that are
+//! in no episode at all, have `unplaced` instead of a `sceneNumber`: their order among
+//! themselves.
 
+use std::collections::{BTreeSet, HashMap};
 use std::fs;
 use std::io::{self, ErrorKind, Write};
 use std::path::{Path, PathBuf};
@@ -15,7 +20,9 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use anyhow::{Context, Result};
 
-use crate::blocks::{field, heading_facts, quoted, set_field, split_file, sync_heading};
+use crate::blocks::{
+    drop_field, field, heading_facts, put_field, quoted, set_field, split_file, sync_heading,
+};
 use crate::insight::{Moment, Notes, Person};
 use crate::profiles::{self, Profile, Sort};
 use crate::threads::{self, Change};
@@ -25,14 +32,123 @@ pub struct SceneFile {
     /// `project/episode-1/s1-name`: its path without the ending.
     pub id: String,
     pub title: String,
+    /// Its place in the script. Without one: its place in its episode or among the unplaced.
     pub number: u32,
-    /// `episode-1`, or nothing in a film.
+    /// `episode-1`, nothing in a film, or [`UNPLACED`].
     pub episode: String,
     pub raw: String,
 }
 
-/// The order of a script: each scene's id with its episode, which is empty in a film.
-pub type Order = Vec<(String, String)>;
+/// Stands in the place of an episode for the scenes that are in none yet.
+pub const UNPLACED: &str = "+unplaced";
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Episode {
+    /// `episode-1`: the name of its file. It says nothing about the order.
+    pub id: String,
+    /// Empty until it gets a title.
+    pub title: String,
+    /// Its place in the series, if it has one yet.
+    pub number: Option<u32>,
+}
+impl Episode {
+    /// `Episode 3`, or its title when it has no place yet.
+    pub fn name(&self) -> String {
+        match self.number {
+            Some(number) => format!("Episode {number}"),
+            None if self.title.is_empty() => UNTITLED_EPISODE.into(),
+            None => self.title.clone(),
+        }
+    }
+    /// `Episode 3: The Firestorm`
+    pub fn full_name(&self) -> String {
+        match self.number {
+            Some(_) if !self.title.is_empty() => format!("{}: {}", self.name(), self.title),
+            _ => self.name(),
+        }
+    }
+}
+
+const UNTITLED_EPISODE: &str = "Untitled episode";
+
+/// Everything that is written of a script, in order: what has no place yet comes last.
+pub struct Contents {
+    /// Whether it has no episodes.
+    pub film: bool,
+    pub episodes: Vec<Episode>,
+    pub scenes: Vec<SceneFile>,
+}
+
+/// The order of a script.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Order {
+    /// The episodes that have a place, first to last. None in a film.
+    pub episodes: Vec<String>,
+    /// Each scene's id with its episode, as in [`SceneFile`].
+    pub scenes: Vec<(String, String)>,
+}
+impl Order {
+    /// Whether scenes of this episode count as part of the script.
+    fn has_place(&self, episode: &str) -> bool {
+        episode.is_empty() || self.episodes.iter().any(|other| other == episode)
+    }
+
+    /// Each scene with its number.
+    fn numbered(&self) -> Vec<(u32, &str, &str)> {
+        let rank = |episode: &str| {
+            let place = self.episodes.iter().position(|other| other == episode);
+            place.unwrap_or(if episode.is_empty() { 0 } else { usize::MAX })
+        };
+        let mut scenes: Vec<&(String, String)> = self.scenes.iter().collect();
+        scenes.sort_by_key(|(_, episode)| rank(episode));
+        let mut last: HashMap<&str, u32> = HashMap::new();
+        let numbers = scenes.into_iter().map(|(id, episode)| {
+            let list = if self.has_place(episode) { "" } else { episode };
+            let number = last.entry(list).or_default();
+            *number += 1;
+            (*number, id.as_str(), episode.as_str())
+        });
+        numbers.collect()
+    }
+
+    /// Puts a scene, which may be somewhere already, before another one or at the end of an
+    /// episode.
+    pub fn put(&mut self, id: &str, episode: &str, before: Option<&str>) {
+        self.scenes.retain(|(other, _)| other != id);
+        let scenes = &self.scenes;
+        let at = before.and_then(|before| scenes.iter().position(|(other, _)| other == before));
+        let scene = (id.to_string(), episode.to_string());
+        self.scenes.insert(at.unwrap_or(scenes.len()), scene);
+    }
+
+    /// The scene after this one in its episode.
+    pub fn next(&self, id: &str) -> Option<String> {
+        let mut rest = self.scenes.iter().skip_while(|(other, _)| other != id);
+        let (_, episode) = rest.next()?;
+        let next = rest.find(|(_, other)| other == episode)?;
+        Some(next.0.clone())
+    }
+
+    /// Puts an episode before another one or at the end, or takes its place away.
+    pub fn put_episode(&mut self, id: &str, place: &EpisodePlace) {
+        self.episodes.retain(|other| other != id);
+        let at = match place {
+            EpisodePlace::None => return,
+            EpisodePlace::Last => None,
+            EpisodePlace::Before(before) => self.episodes.iter().position(|other| other == before),
+        };
+        let at = at.unwrap_or(self.episodes.len());
+        self.episodes.insert(at, id.to_string());
+    }
+}
+
+/// Where an episode goes.
+#[derive(Debug, Clone, PartialEq)]
+pub enum EpisodePlace {
+    Before(String),
+    Last,
+    None,
+}
 
 /// What a scene is called until it gets a title.
 pub const NEW_SCENE: &str = "New scene";
@@ -129,6 +245,12 @@ fn slug(title: &str) -> String {
     }
 }
 
+/// Whether an episode's title is more than its number.
+fn is_own_title(title: &str) -> bool {
+    let number = title.strip_prefix("Episode ");
+    title != UNTITLED_EPISODE && !number.is_some_and(|number| number.parse::<u32>().is_ok())
+}
+
 impl Library {
     /// Opens the wReady folder. Fails when there are no scripts in it.
     pub fn open(root: PathBuf) -> Result<Library> {
@@ -154,6 +276,10 @@ impl Library {
     fn deleted(&self, id: &str) -> PathBuf {
         self.0.join(".backups/deleted").join(format!("{id}.mdx"))
     }
+    fn deleted_episode(&self, project: &str, name: &str) -> PathBuf {
+        let kept = self.0.join(".backups/deleted").join(project);
+        kept.join("episodes").join(name)
+    }
 
     /// The scripts that have scenes, each with its title, by title.
     pub fn scripts(&self) -> Vec<(String, String)> {
@@ -177,22 +303,93 @@ impl Library {
     }
 
     pub fn title(&self, project: &str) -> String {
-        ["mdx", "md"]
-            .iter()
-            .find_map(|end| {
-                let path = self.scripts_folder().join(project);
-                let raw = fs::read_to_string(path.join(format!("about.{end}"))).ok()?;
-                field(split_file(&raw).0, "title")
-            })
+        self.about(project, "title")
             .unwrap_or_else(|| project.to_string())
     }
 
-    /// Every scene of a project, in script order.
-    pub fn list(&self, project: &str) -> Result<Vec<SceneFile>> {
+    /// What a script's own file says.
+    fn about(&self, project: &str, key: &str) -> Option<String> {
+        ["mdx", "md"].iter().find_map(|end| {
+            let path = self.scripts_folder().join(project);
+            let raw = fs::read_to_string(path.join(format!("about.{end}"))).ok()?;
+            field(split_file(&raw).0, key)
+        })
+    }
+
+    pub fn contents(&self, project: &str) -> Result<Contents> {
         let mut scenes = Vec::new();
         self.collect(project, &mut scenes)?;
-        scenes.sort_by(|a, b| (a.number, &a.id).cmp(&(b.number, &b.id)));
-        Ok(scenes)
+        let named = scenes.iter().map(|scene| scene.episode.as_str());
+        let episodes = self.episodes(project, named);
+        let film = episodes.is_empty()
+            && self.about(project, "type").as_deref() != Some("screenplay-series");
+        for scene in &mut scenes {
+            let front = split_file(&scene.raw).0;
+            if scene.episode.is_empty() && !(film && field(front, "unplaced").is_none()) {
+                scene.episode = UNPLACED.into();
+            }
+        }
+        let rank = |scene: &SceneFile| {
+            let place = episodes.iter().position(|ep| ep.id == scene.episode);
+            place.unwrap_or(if scene.episode == UNPLACED {
+                usize::MAX
+            } else {
+                0
+            })
+        };
+        scenes.sort_by(|a, b| (rank(a), a.number, &a.id).cmp(&(rank(b), b.number, &b.id)));
+        Ok(Contents {
+            film,
+            episodes,
+            scenes,
+        })
+    }
+
+    /// The episodes that have a file or are named by a scene.
+    fn episodes<'a>(&self, project: &str, named: impl Iterator<Item = &'a str>) -> Vec<Episode> {
+        let files = self.texts("episodes", project, &mut Vec::new(), &mut Vec::new());
+        let mut episodes: Vec<Episode> = files
+            .into_iter()
+            .map(|(id, raw)| {
+                let text = |key| field(split_file(&raw).0, key).unwrap_or_default();
+                let title = text("title");
+                Episode {
+                    id: id.rsplit('/').next().unwrap_or_default().to_string(),
+                    title: if is_own_title(&title) {
+                        title
+                    } else {
+                        String::new()
+                    },
+                    number: text("episodeNumber").parse().ok(),
+                }
+            })
+            .collect();
+        for id in named.collect::<BTreeSet<&str>>() {
+            let is_episode = !id.is_empty() && id != UNPLACED;
+            if is_episode && !episodes.iter().any(|episode| episode.id == id) {
+                episodes.push(Episode {
+                    id: id.to_string(),
+                    title: String::new(),
+                    number: id
+                        .strip_prefix("episode-")
+                        .and_then(|number| number.parse().ok()),
+                });
+            }
+        }
+        episodes.sort_by_cached_key(|episode| {
+            (
+                episode.number.unwrap_or(u32::MAX),
+                episode.title.to_lowercase(),
+                episode.id.clone(),
+            )
+        });
+        episodes
+    }
+
+    /// Every scene of a project, in script order.
+    #[cfg(test)]
+    pub fn list(&self, project: &str) -> Result<Vec<SceneFile>> {
+        Ok(self.contents(project)?.scenes)
     }
 
     fn collect(&self, folder: &str, scenes: &mut Vec<SceneFile>) -> Result<()> {
@@ -211,6 +408,7 @@ impl Library {
         Ok(())
     }
 
+    /// What one file says. [`Library::contents`] also knows which scenes are unplaced.
     pub fn read(&self, id: &str) -> Result<SceneFile> {
         let raw = self.read_raw(id)?;
         let front = split_file(&raw).0;
@@ -223,7 +421,10 @@ impl Library {
             } else {
                 title
             },
-            number: text("sceneNumber").parse().unwrap_or(0),
+            number: text("sceneNumber")
+                .parse()
+                .or(text("unplaced").parse())
+                .unwrap_or(0),
             episode: text("episode")
                 .rsplit('/')
                 .next()
@@ -339,23 +540,80 @@ impl Library {
         )
     }
 
-    /// Numbers the scenes 1, 2, 3… in this order and puts each in its episode. Only files
-    /// where that changes something are written.
+    /// Numbers the episodes and the scenes 1, 2, 3… in this order and puts each scene in its
+    /// episode. Only files where that changes something are written.
     pub fn arrange(&self, project: &str, order: &Order) -> Result<()> {
-        for (number, (id, episode)) in (1u32..).zip(order) {
-            let _lock = self.lock();
-            let scene = self.read(id)?;
-            let (front, body) = split_file(&scene.raw);
-            let mut front = front.to_string();
-            if scene.number != number {
-                front = set_field(&front, "sceneNumber", &number.to_string());
+        let _lock = self.lock();
+        let named = order.scenes.iter().map(|(_, episode)| episode.as_str());
+        let episodes = self.episodes(project, named);
+        let there = |id: &&String| episodes.iter().any(|episode| episode.id == **id);
+        let places: Vec<&String> = order.episodes.iter().filter(there).collect();
+        for episode in &episodes {
+            let place = places.iter().position(|id| **id == episode.id);
+            let number = place.map(|index| index as u32 + 1);
+            if number != episode.number {
+                let episode = Episode {
+                    number,
+                    ..episode.clone()
+                };
+                self.write_episode(project, &episode)?;
             }
-            if &scene.episode != episode {
-                front = set_field(&front, "episode", &quoted(&format!("{project}/{episode}")));
+        }
+        for (number, id, episode) in order.numbered() {
+            let current = self.read_raw(id)?;
+            let (front, body) = split_file(&current);
+            let (key, other) = if order.has_place(episode) {
+                ("sceneNumber", "unplaced")
+            } else {
+                ("unplaced", "sceneNumber")
+            };
+            let mut front = put_field(front, key, &number.to_string(), &[other]);
+            if episode.is_empty() || episode == UNPLACED {
+                front = drop_field(&front, "episode");
+            } else {
+                let place = quoted(&format!("{project}/{episode}"));
+                front = put_field(&front, "episode", &place, &[]);
             }
-            self.change(id, &scene.raw, &(front + body))?;
+            self.change(id, &current, &(front + body))?;
         }
         Ok(())
+    }
+
+    /// Writes the title and the number of an episode, in a new file if there is none.
+    fn write_episode(&self, project: &str, episode: &Episode) -> Result<()> {
+        let id = format!("{project}/{}", episode.id);
+        // Without a title of its own it is called by its number
+        let title = match episode.title.as_str() {
+            "" => episode.name(),
+            title => title.to_string(),
+        };
+        let Ok((name, current)) = self.text_of("episodes", &id) else {
+            return self.create_episode(project, episode, &title);
+        };
+        let raw = current.replace("\r\n", "\n");
+        let (front, body) = split_file(&raw);
+        let front = put_field(front, "title", &quoted(&title), &[]);
+        let front = match episode.number {
+            Some(number) => put_field(&front, "episodeNumber", &number.to_string(), &[]),
+            None => drop_field(&front, "episodeNumber"),
+        };
+        let next = same_line_ends(&current, &(front + body));
+        self.write_text("episodes", &name, &current, &next)
+    }
+
+    /// Makes the file of an episode.
+    fn create_episode(&self, project: &str, episode: &Episode, title: &str) -> Result<()> {
+        let path = self.place("episodes", &format!("{project}/{}.mdx", episode.id));
+        fs::create_dir_all(path.parent().unwrap_or(&self.0))?;
+        let number = episode
+            .number
+            .map_or(String::new(), |number| format!("episodeNumber: {number}\n"));
+        let text = format!(
+            "---\ntitle: {}\nproject: {}\n{number}---\n",
+            quoted(title),
+            quoted(project)
+        );
+        Ok(fs::File::create_new(path)?.write_all(text.as_bytes())?)
     }
 
     /// Starts a script with one empty scene and returns its name. A series starts with its
@@ -377,50 +635,114 @@ impl Library {
         let about = format!("---\ntitle: {}\ntype: \"{kind}\"\n---\n", quoted(title));
         fs::write(folder.join("about.mdx"), about)?;
         if series {
-            self.new_episode(&project, &Order::new())?;
+            self.new_episode(&project, Order::default(), "")?;
         } else {
-            self.create(&project, "", 1, NEW_SCENE, "INT.")?;
+            self.create(&project, "", Some(1), NEW_SCENE, "INT.")?;
         }
         Ok(project)
     }
 
-    /// Adds an episode with one empty scene after the last one. Returns the scene's id and
-    /// the episode.
-    pub fn new_episode(&self, project: &str, order: &Order) -> Result<(String, String)> {
-        let numbers = order
-            .iter()
-            .filter_map(|(_, episode)| episode.strip_prefix("episode-")?.parse::<u32>().ok());
-        let number = numbers.max().unwrap_or(0) + 1;
-        let episode = format!("episode-{number}");
-        let file = self.place("episodes", &format!("{project}/{episode}.mdx"));
-        fs::create_dir_all(file.parent().unwrap_or(&self.0))?;
-        match fs::File::create_new(file) {
-            Ok(mut file) => file.write_all(
-                format!(
-                    "---\ntitle: \"Episode {number}\"\nproject: {}\nepisodeNumber: {number}\n---\n",
-                    quoted(project)
-                )
-                .as_bytes(),
-            )?,
-            // Its scenes were deleted earlier
-            Err(error) if error.kind() == ErrorKind::AlreadyExists => {}
-            Err(error) => return Err(error.into()),
+    /// Adds an episode with one empty scene: after the last one, or without a place when it
+    /// has a title. Returns the scene's id and the episode.
+    pub fn new_episode(
+        &self,
+        project: &str,
+        mut order: Order,
+        title: &str,
+    ) -> Result<(String, String)> {
+        let number = order.episodes.len() as u32 + 1;
+        let name = match title {
+            "" => format!("episode-{number}"),
+            title => slug(title),
+        };
+        let named = order.scenes.iter().map(|(_, episode)| episode.as_str());
+        let known = self.episodes(project, named);
+        let names = (1..).map(|extra| match extra {
+            1 => name.clone(),
+            extra => format!("{name}-{extra}"),
+        });
+        let mut free = names.filter(|name| !known.iter().any(|episode| episode.id == *name));
+        let episode = Episode {
+            id: free.next().context("there is no name left")?,
+            title: title.to_string(),
+            number: title.is_empty().then_some(number),
+        };
+        self.write_episode(project, &episode)?;
+        if episode.number.is_some() {
+            order.episodes.push(episode.id.clone());
         }
-        let scene = self.create(project, &episode, order.len() as u32 + 1, NEW_SCENE, "INT.")?;
-        Ok((scene, episode))
+        let scene = self.add_scene(project, order, &episode.id, None, NEW_SCENE, "INT.")?;
+        Ok((scene, episode.id))
     }
 
-    /// Creates a scene's file and returns its id. A film's scenes are in no episode.
-    pub fn create(
+    pub fn rename_episode(&self, project: &str, episode: &Episode) -> Result<()> {
+        let _lock = self.lock();
+        self.write_episode(project, episode)
+    }
+
+    /// Takes away an episode that has no scenes. Its file moves to `.backups/deleted/`.
+    pub fn delete_episode(&self, project: &str, episode: &str) -> Result<()> {
+        let (name, _) = self.text_of("episodes", &format!("{project}/{episode}"))?;
+        let own = name.rsplit('/').next().unwrap_or_default();
+        let kept = self.deleted_episode(project, own);
+        fs::create_dir_all(kept.parent().unwrap_or(&self.0))?;
+        Ok(fs::rename(self.place("episodes", &name), kept)?)
+    }
+
+    pub fn restore_episode(&self, project: &str, episode: &str) -> Result<()> {
+        for end in ["mdx", "md"] {
+            let name = format!("{episode}.{end}");
+            let kept = self.deleted_episode(project, &name);
+            if kept.exists() {
+                let file = self.place("episodes", &format!("{project}/{name}"));
+                anyhow::ensure!(!file.exists(), "There is a new episode in its place");
+                return Ok(fs::rename(kept, file)?);
+            }
+        }
+        anyhow::bail!("its file is gone")
+    }
+
+    /// Adds a scene before another one, or at the end of an episode or of the unplaced
+    /// scenes, and numbers the others again. Returns its id.
+    pub fn add_scene(
+        &self,
+        project: &str,
+        mut order: Order,
+        episode: &str,
+        before: Option<&str>,
+        title: &str,
+        heading: &str,
+    ) -> Result<String> {
+        const NEW: &str = "";
+        order.put(NEW, episode, before);
+        let numbered = order.numbered();
+        let number = numbered.iter().find(|(_, id, _)| *id == NEW);
+        let number = number.map_or(1, |(number, ..)| *number);
+        let place = order.has_place(episode).then_some(number);
+        let id = self.create(project, episode, place, title, heading)?;
+        for scene in &mut order.scenes {
+            if scene.0 == NEW {
+                scene.0.clone_from(&id);
+            }
+        }
+        self.arrange(project, &order)?;
+        Ok(id)
+    }
+
+    /// Creates a scene's file and returns its id. Its number is in the file name for as long
+    /// as it lasts; without a place there is none.
+    fn create(
         &self,
         project: &str,
         episode: &str,
-        number: u32,
+        number: Option<u32>,
         title: &str,
         heading: &str,
     ) -> Result<String> {
         let heading = heading.to_uppercase();
         let (place, time) = heading_facts(&heading);
+        // A film's scenes are in no episode either
+        let episode = if episode == UNPLACED { "" } else { episode };
         let episode_line = (!episode.is_empty())
             .then(|| format!("episode: {}", quoted(&format!("{project}/{episode}"))));
         let lines = [
@@ -428,7 +750,8 @@ impl Library {
             format!("project: {}", quoted(project)),
             format!("title: {}", quoted(title)),
             format!("heading: {}", quoted(&heading)),
-            format!("sceneNumber: {number}"),
+            // Numbering all of them sets the right one
+            number.map_or("unplaced: 0".into(), |n| format!("sceneNumber: {n}")),
             "location: []".to_string(),
             format!("timeOfDay: {}", quoted(time.as_deref().unwrap_or("DAY"))),
             format!("intOrExt: {}", quoted(place.as_deref().unwrap_or("INT"))),
@@ -441,7 +764,7 @@ impl Library {
         ];
         let lines: Vec<String> = lines.into_iter().chain(episode_line).chain(end).collect();
         let text = lines.join("\n");
-        let name = format!("s{number}-{}", slug(title));
+        let name = number.map_or(slug(title), |n| format!("s{n}-{}", slug(title)));
         let folder = format!("{project}/{episode}");
         let folder = folder.trim_end_matches('/');
         fs::create_dir_all(self.place("scenes", folder))?;
@@ -745,6 +1068,26 @@ pub mod tests {
             .map(|s| (s.number, s.title, s.episode))
             .collect()
     }
+    /// An order from `episode/scene` pairs, with the episodes that have a place.
+    fn order(episodes: &[&str], scenes: &[(&str, &str)]) -> Order {
+        let scenes = scenes
+            .iter()
+            .map(|(id, episode)| (id.to_string(), episode.to_string()));
+        Order {
+            episodes: episodes.iter().map(|id| id.to_string()).collect(),
+            scenes: scenes.collect(),
+        }
+    }
+    /// The order the files say now.
+    fn order_of(library: &Library) -> Order {
+        let now = library.contents("show").unwrap();
+        let placed = now.episodes.into_iter().filter(|ep| ep.number.is_some());
+        let scenes = now.scenes.into_iter().map(|s| (s.id, s.episode));
+        Order {
+            episodes: placed.map(|ep| ep.id).collect(),
+            scenes: scenes.collect(),
+        }
+    }
     fn row(number: u32, title: &str, episode: &str) -> (u32, String, String) {
         (number, title.into(), episode.into())
     }
@@ -771,11 +1114,11 @@ pub mod tests {
         assert_eq!(film[0].id, "a-film/s1-new-scene");
         assert!(film[0].episode.is_empty() && !film[0].raw.contains("episode"));
 
-        let order: Order = vec![(
-            "roof-dust/episode-1/s1-new-scene".into(),
-            "episode-1".into(),
-        )];
-        let (scene, episode) = library.new_episode("roof-dust", &order).unwrap();
+        let order = order(
+            &["episode-1"],
+            &[("roof-dust/episode-1/s1-new-scene", "episode-1")],
+        );
+        let (scene, episode) = library.new_episode("roof-dust", order, "").unwrap();
         assert_eq!(scene, "roof-dust/episode-2/s2-new-scene");
         assert_eq!(episode, "episode-2");
         let series = library.list("roof-dust").unwrap();
@@ -814,9 +1157,8 @@ pub mod tests {
     fn a_save_keeps_a_number_that_changed_meanwhile() {
         let (_root, library) = sample("number");
         let scene = library.list("show").unwrap().remove(0);
-        let order: Order = [("1/s2-barn", "1"), ("1/s1-shed", "1"), ("2/s3-field", "2")]
-            .map(|(id, ep)| (format!("show/episode-{id}"), format!("episode-{ep}")))
-            .to_vec();
+        let mut order = order_of(&library);
+        order.put(&scene.id, "episode-1", None);
         library.arrange("show", &order).unwrap();
         let saved = library.save(&scene.id, &scene.raw, "\na-Two.\n").unwrap();
         assert!(matches!(saved, Saved::Yes(_)));
@@ -971,21 +1313,21 @@ pub mod tests {
     #[test]
     fn a_new_scene_pushes_the_later_ones_down() {
         let (_root, library) = sample("add");
-        let id = library
-            .create("show", "episode-1", 2, "Paul's “Idea”", "ext. farm - night")
-            .unwrap();
+        let now = order_of(&library);
+        let before = now.next("show/episode-1/s1-shed");
+        assert_eq!(before.as_deref(), Some("show/episode-1/s2-barn"));
+        let add = |order, title, heading| {
+            library.add_scene(
+                "show",
+                order,
+                "episode-1",
+                before.as_deref(),
+                title,
+                heading,
+            )
+        };
+        let id = add(now, "Paul's “Idea”", "ext. farm - night").unwrap();
         assert_eq!(id, "show/episode-1/s2-pauls-idea");
-        let order = [
-            ("show/episode-1/s1-shed", "episode-1"),
-            (id.as_str(), "episode-1"),
-            ("show/episode-1/s2-barn", "episode-1"),
-            ("show/episode-2/s3-field", "episode-2"),
-        ];
-        let order: Order = order
-            .iter()
-            .map(|(a, b)| (a.to_string(), b.to_string()))
-            .collect();
-        library.arrange("show", &order).unwrap();
         assert_eq!(
             outline(&library),
             [
@@ -1002,20 +1344,17 @@ pub mod tests {
         );
         assert!(raw.ends_with("---\ns-EXT. FARM - NIGHT\n"), "{raw}");
         // The same name again gets a file of its own
-        let again = library
-            .create("show", "episode-1", 2, "Paul's idea", "")
-            .unwrap();
+        let mut now = order_of(&library);
+        now.scenes.retain(|(other, _)| *other != id);
+        let again = add(now, "Paul's idea", "").unwrap();
         assert_eq!(again, "show/episode-1/s2-pauls-idea-2");
     }
 
     #[test]
     fn a_scene_moves_to_another_episode_without_a_new_file_name() {
         let (_root, library) = sample("move");
-        let order = [("1/s2-barn", "1"), ("2/s3-field", "2"), ("1/s1-shed", "2")];
-        let order: Order = order
-            .iter()
-            .map(|(id, ep)| (format!("show/episode-{id}"), format!("episode-{ep}")))
-            .collect();
+        let mut order = order_of(&library);
+        order.put("show/episode-1/s1-shed", "episode-2", None);
         library.arrange("show", &order).unwrap();
         assert_eq!(
             outline(&library),
@@ -1029,6 +1368,166 @@ pub mod tests {
             library.list("show").unwrap()[2].id,
             "show/episode-1/s1-shed"
         );
+    }
+
+    #[test]
+    fn a_scene_goes_before_another_or_to_the_end_of_an_episode() {
+        let all = order(
+            &["1", "2"],
+            &[("a", "1"), ("b", "1"), ("c", "2"), ("d", "2")],
+        );
+        let put = |id, episode, before| {
+            let mut order = all.clone();
+            order.put(id, episode, before);
+            let numbered = order.numbered().into_iter();
+            let words = numbered.map(|(number, id, episode)| format!("{number}{id}{episode}"));
+            words.collect::<Vec<_>>().join(" ")
+        };
+        assert_eq!(put("d", "1", Some("b")), "1a1 2d1 3b1 4c2");
+        assert_eq!(put("a", "1", None), "1b1 2a1 3c2 4d2");
+        assert_eq!(put("a", "2", None), "1b1 2c2 3d2 4a2");
+        assert_eq!(put("c", "2", Some("d")), "1a1 2b1 3c2 4d2");
+        // Those without a place are counted apart
+        assert_eq!(put("b", "x", None), "1a1 2c2 3d2 1bx");
+    }
+
+    #[test]
+    fn a_scene_is_written_first_and_placed_later() {
+        let (_root, library) = sample("unplaced");
+        let before = library.list("show").unwrap();
+        let add = |title| {
+            let now = order_of(&library);
+            library.add_scene("show", now, UNPLACED, None, title, "int. bar - night")
+        };
+        let (bar, _) = (add("Bar").unwrap(), add("Dinner").unwrap());
+        assert_eq!(bar, "show/bar");
+        assert_eq!(
+            outline(&library)[3..],
+            [row(1, "Bar", UNPLACED), row(2, "Dinner", UNPLACED)]
+        );
+        // The script itself is as it was
+        assert_eq!(library.list("show").unwrap()[..3], before);
+        let raw = library.read_raw(&bar).unwrap();
+        assert!(raw.contains("\nunplaced: 1\n"), "{raw}");
+        assert!(!raw.contains("sceneNumber") && !raw.contains("episode"));
+
+        let mut now = order_of(&library);
+        now.put(&bar, "episode-2", Some("show/episode-2/s3-field"));
+        library.arrange("show", &now).unwrap();
+        assert_eq!(
+            outline(&library),
+            [
+                row(1, "shed", "episode-1"),
+                row(2, "barn", "episode-1"),
+                row(3, "Bar", "episode-2"),
+                row(4, "field", "episode-2"),
+                row(1, "Dinner", UNPLACED),
+            ]
+        );
+        let placed = library.read_raw(&bar).unwrap();
+        assert!(
+            placed.contains("\nsceneNumber: 3\n") && !placed.contains("unplaced"),
+            "{placed}"
+        );
+        // Without its place it is what it was
+        now.put(&bar, UNPLACED, Some("show/dinner"));
+        library.arrange("show", &now).unwrap();
+        assert_eq!(library.read_raw(&bar).unwrap(), raw);
+        assert_eq!(library.list("show").unwrap()[..3], before);
+    }
+
+    #[test]
+    fn a_film_has_unplaced_scenes_too() {
+        let (_root, library) = sample("film");
+        library.new_script("Film", false).unwrap();
+        let now = order(&[], &[("film/s1-new-scene", "")]);
+        let id = library.add_scene("film", now, UNPLACED, None, "Bar", "");
+        let film = library.contents("film").unwrap();
+        assert!(film.film && film.episodes.is_empty());
+        assert_eq!(film.scenes[0].episode, "");
+        assert_eq!(film.scenes[1].episode, UNPLACED);
+        let now = order(&[], &[(&id.unwrap(), ""), ("film/s1-new-scene", "")]);
+        library.arrange("film", &now).unwrap();
+        let film = library.contents("film").unwrap();
+        assert!(film.scenes.iter().all(|scene| scene.episode.is_empty()));
+        assert_eq!(film.scenes[0].title, "Bar");
+    }
+
+    #[test]
+    fn an_episode_is_written_first_and_placed_later() {
+        let (root, library) = sample("episodes");
+        let folder = root.0.join("src/content/scripts/show/episodes");
+        let names = || -> Vec<String> {
+            let now = library.contents("show").unwrap();
+            now.episodes.iter().map(Episode::full_name).collect()
+        };
+        // An older file with Windows line endings keeps them
+        fs::create_dir_all(&folder).unwrap();
+        let old = "---\r\ntitle: \"The Field\"\r\nepisodeNumber: 2\r\nstatus: draft\r\n---\r\n\r\nNotes.\r\n";
+        fs::write(folder.join("episode-2.mdx"), old).unwrap();
+        let before = library.list("show").unwrap();
+
+        let made = library.new_episode("show", order_of(&library), "The Thailand one");
+        let (scene, id) = made.unwrap();
+        assert_eq!(id, "the-thailand-one");
+        assert_eq!(scene, "show/the-thailand-one/new-scene");
+        assert_eq!(
+            names(),
+            ["Episode 1", "Episode 2: The Field", "The Thailand one"]
+        );
+        assert_eq!(library.list("show").unwrap()[..3], before);
+        assert_eq!(outline(&library)[3], row(1, NEW_SCENE, &id));
+
+        // It becomes episode 2, and its scene comes before those of the later one
+        let mut now = order_of(&library);
+        now.put_episode(&id, &EpisodePlace::Before("episode-2".into()));
+        library.arrange("show", &now).unwrap();
+        assert_eq!(
+            names(),
+            [
+                "Episode 1",
+                "Episode 2: The Thailand one",
+                "Episode 3: The Field"
+            ]
+        );
+        assert_eq!(
+            outline(&library)[2..],
+            [row(3, NEW_SCENE, &id), row(4, "field", "episode-2")]
+        );
+        let field = fs::read_to_string(folder.join("episode-2.mdx")).unwrap();
+        assert_eq!(field, old.replace("Number: 2", "Number: 3"));
+
+        // One without a title is called by its number, also when that changes
+        now.put_episode("episode-1", &EpisodePlace::Last);
+        library.arrange("show", &now).unwrap();
+        assert_eq!(names()[2], "Episode 3");
+        let first = fs::read_to_string(folder.join("episode-1.mdx")).unwrap();
+        assert!(first.contains("title: \"Episode 3\""), "{first}");
+        now.put_episode("episode-1", &EpisodePlace::None);
+        library.arrange("show", &now).unwrap();
+        assert_eq!(names()[2], UNTITLED_EPISODE);
+        // The next new one doesn't take the name of one that is there
+        let next = library.new_episode("show", order_of(&library), "").unwrap();
+        assert_eq!(next.1, "episode-3");
+        let next = library.new_episode("show", order_of(&library), "").unwrap();
+        assert_eq!(next.1, "episode-4");
+    }
+
+    #[test]
+    fn an_empty_episode_can_go_and_come_back() {
+        let (_root, library) = sample("empty");
+        let made = library.new_episode("show", order_of(&library), "Later");
+        let (scene, id) = made.unwrap();
+        library.delete(&scene).unwrap();
+        let there = || {
+            let now = library.contents("show").unwrap();
+            now.episodes.iter().any(|episode| episode.title == "Later")
+        };
+        assert!(there());
+        library.delete_episode("show", &id).unwrap();
+        assert!(!there());
+        library.restore_episode("show", &id).unwrap();
+        assert!(there());
     }
 
     #[test]
@@ -1077,6 +1576,32 @@ pub mod tests {
             assert!(!text.blocks.is_empty(), "{}", scene.id);
             assert_eq!(write(&text.blocks, &text.tail), body, "{}", scene.id);
         }
+    }
+
+    #[test]
+    fn numbering_the_real_scenes_again_changes_nothing() {
+        let (root, copy) = sample("real");
+        let project = "her-majestys-displeasure";
+        let own = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../src/content/scripts");
+        let to = root.0.join("src/content/scripts");
+        let mut cp = std::process::Command::new("cp");
+        let copied = cp.arg("-r").arg(own.join(project)).arg(to).status();
+        assert!(copied.unwrap().success());
+        let now = copy.contents(project).unwrap();
+        let names: Vec<String> = now.episodes.iter().map(Episode::full_name).collect();
+        assert_eq!(names.len(), 6);
+        assert_eq!(names[2], "Episode 3: The Firestorm");
+        let order = Order {
+            episodes: now.episodes.iter().map(|ep| ep.id.clone()).collect(),
+            scenes: now
+                .scenes
+                .iter()
+                .map(|s| (s.id.clone(), s.episode.clone()))
+                .collect(),
+        };
+        copy.arrange(project, &order).unwrap();
+        let written = root.0.join(".backups");
+        assert!(!written.exists(), "some files were written");
     }
 
     #[test]

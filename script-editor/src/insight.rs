@@ -182,6 +182,8 @@ pub struct ThreadHere {
     pub after: Option<Place>,
     /// Some scene closes it.
     pub closes: bool,
+    /// Whether this scene has a place in the script, so something can come before it.
+    pub placed: bool,
 }
 
 /// The name in a cue without what follows it: `JOHN (V.O.)` is `JOHN`.
@@ -329,7 +331,14 @@ fn ranked(mut counts: Vec<(String, usize)>) -> Vec<(String, usize)> {
 }
 
 /// Looks up everything about the line of a scene the cursor is on.
-pub fn look(scenes: &[SceneLines], notes: &Notes, id: &str, line: usize) -> Insight {
+/// `placed` says which episodes count as part of the script.
+pub fn look(
+    scenes: &[SceneLines],
+    notes: &Notes,
+    id: &str,
+    line: usize,
+    placed: impl Fn(&str) -> bool,
+) -> Insight {
     let Some(here) = scenes.iter().position(|scene| scene.id == id) else {
         return Insight::default();
     };
@@ -370,6 +379,11 @@ pub fn look(scenes: &[SceneLines], notes: &Notes, id: &str, line: usize) -> Insi
         number: scenes[scene].number,
     };
 
+    // Nothing comes before or after a scene without a place, except in its own episode
+    let own = scenes[here].episode;
+    let anywhere = placed(own);
+    let near = |scene: &usize| anywhere || scenes[*scene].episode == own;
+
     // The last name at or above the cursor
     let who = cues[here]
         .iter()
@@ -409,8 +423,11 @@ pub fn look(scenes: &[SceneLines], notes: &Notes, id: &str, line: usize) -> Insi
                 + (0..voices.voices.len())
                     .filter(|other| total(*other) > series)
                     .count(),
-            before: (0..here).rev().find(speaks).map(place),
-            after: (here + 1..scenes.len()).find(speaks).map(place),
+            before: (0..here).rev().filter(near).find(speaks).map(place),
+            after: (here + 1..scenes.len())
+                .filter(near)
+                .find(speaks)
+                .map(place),
             company,
         }
     });
@@ -430,7 +447,8 @@ pub fn look(scenes: &[SceneLines], notes: &Notes, id: &str, line: usize) -> Insi
             .filter_map(|moment| Some((*numbers.get(moment.scene.as_str())?, moment)))
             .collect();
         moments.sort_by_key(|(scene, _)| *scene);
-        let touched: BTreeSet<usize> = moments.iter().map(|(scene, _)| *scene).collect();
+        let touched = moments.iter().map(|(scene, _)| *scene).filter(near);
+        let touched: BTreeSet<usize> = touched.collect();
         let now = || {
             moments
                 .iter()
@@ -453,8 +471,12 @@ pub fn look(scenes: &[SceneLines], notes: &Notes, id: &str, line: usize) -> Insi
             before: touched.range(..here).next_back().copied().map(place),
             after: touched.range(here + 1..).next().copied().map(place),
             closes: moments.iter().any(|(_, m)| m.effect == Effect::Closes),
+            placed: anywhere,
         };
-        let last = moments.iter().rev().find(|(scene, _)| *scene < here);
+        let last = moments
+            .iter()
+            .rev()
+            .find(|(scene, _)| *scene < here && near(scene));
         let open = last.is_some_and(|(_, m)| m.effect != Effect::Closes || found.after.is_some());
         if touched.contains(&here) {
             threads.push(found);
@@ -531,6 +553,10 @@ mod tests {
     ];
 
     fn at(line: usize, id: &str, middle: &str) -> Insight {
+        at_with(line, id, middle, |_| true)
+    }
+
+    fn at_with(line: usize, id: &str, middle: &str, placed: fn(&str) -> bool) -> Insight {
         let texts = [
             "c-JOHN\nd-One.\nc-GEORGE\nd-Two.\nc-JOHN (CONT'D)\nd-Three.",
             middle,
@@ -561,7 +587,19 @@ mod tests {
             problems: Vec::new(),
             spares: Vec::new(),
         };
-        look(&scenes, &notes, id, line)
+        look(&scenes, &notes, id, line, placed)
+    }
+
+    #[test]
+    fn nothing_comes_before_a_scene_without_a_place() {
+        let scene = at_with(3, "c", "a-Rain.", |episode| episode == "episode-1");
+        let john = scene.speaker.unwrap();
+        // What he says elsewhere still counts for whoever writes this
+        assert_eq!((john.scene, john.series), (1, 3));
+        assert_eq!((john.before, john.after), (None, None));
+        let doubt = &scene.threads[0];
+        assert!(doubt.before.is_none() && !doubt.placed);
+        assert!(scene.waiting.is_empty());
     }
 
     #[test]
@@ -675,7 +713,7 @@ mod tests {
             .iter()
             .flat_map(|scene| (0..scene.blocks.len()).map(|line| (scene.id, line)));
         let found = speakers.find_map(|(id, line)| {
-            look(&lines, &notes, id, line)
+            look(&lines, &notes, id, line, |_| true)
                 .speaker
                 .filter(|s| s.name == "PRINCE PHILIP")
         });

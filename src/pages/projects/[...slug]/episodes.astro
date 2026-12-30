@@ -6,6 +6,7 @@ import TensionGraph from "../../../components/TensionGraph.astro";
 import Breadcrumb from "../../../components/Breadcrumb.astro";
 import { extractEpisodeTensionData } from "../../../utils/tension";
 import type { CollectionEntry } from "astro:content";
+import { byEpisode } from "../../../utils/order";
 
 export async function getStaticPaths() {
   const projects = await getCollection("projects");
@@ -25,7 +26,7 @@ const episodes = await getCollection("episodes",
 );
 
 // Sort episodes by episode number
-const sortedEpisodes = episodes.sort((a, b) => a.data.episodeNumber - b.data.episodeNumber);
+const sortedEpisodes = episodes.sort(byEpisode);
 
 // Get all beats for this project to calculate episode-level tension
 const allBeats = await getCollection("beats", 
@@ -39,7 +40,8 @@ const allScenes = await getCollection("scenes",
 
 // Calculate episode-level tension data (one point per episode)
 const episodeTensionData = await Promise.all(
-  sortedEpisodes.map(async (episode) => {
+  // Without a place there is no point for it on the line
+  sortedEpisodes.filter((episode) => episode.data.episodeNumber).map(async (episode) => {
     // Get scenes for this episode
     const episodeScenes = allScenes.filter(scene => 
       scene.data.episode?.id === episode.id

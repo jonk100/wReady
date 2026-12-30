@@ -174,7 +174,7 @@ const validPlots = plotData.filter(plot => plot !== null);
             <h3>Scene Context</h3>
             <p><strong>Scene:</strong> {sceneTitle}</p>
             {episodeData && (
-              <p><strong>Episode:</strong> {episodeData.data.episodeNumber}</p>
+              <p><strong>Episode:</strong> {episodeData.data.episodeNumber ?? episodeData.data.title}</p>
             )}
             {sceneData.data.synopsis && (
               <p><strong>Synopsis:</strong> {sceneData.data.synopsis}</p>

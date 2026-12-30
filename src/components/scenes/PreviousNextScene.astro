@@ -16,14 +16,14 @@ const { prevScene, nextScene } = Astro.props as Props;
       <a href={`/scenes/${prevScene.id}`} class="nav-btn nav-prev">
         <span class="nav-arrow">←</span>
         <span class="nav-label">
-          <span class="nav-number">S{prevScene.data.sceneNumber} - {prevScene.data.title}</span>
+          <span class="nav-number">{prevScene.data.sceneNumber && `S${prevScene.data.sceneNumber} - `}{prevScene.data.title}</span>
         </span>
       </a>
     )}
     {nextScene && (
       <a href={`/scenes/${nextScene.id}`} class="nav-btn nav-next">
         <span class="nav-label">
-          <span class="nav-number">S{nextScene.data.sceneNumber} - {nextScene.data.title}</span>
+          <span class="nav-number">{nextScene.data.sceneNumber && `S${nextScene.data.sceneNumber} - `}{nextScene.data.title}</span>
         </span>
         <span class="nav-arrow">→</span>
       </a>

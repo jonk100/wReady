@@ -17,6 +17,7 @@ import MetadataHeader from "../../components/scenes/MetadataHeader.astro";
 import { readFileSync } from "node:fs";
 import { fileFor, readVersion } from "@/utils/script/sceneFiles";
 import '@/styles/pages/scenes/slug.css';
+import { byScene, episodeOf } from "../../utils/order";
 
 /**
  * Generate static paths for scenes
@@ -52,7 +53,11 @@ const { version } = await readVersion(scene.id).catch(() => ({ version: "" }));
 const allScenes = await getCollection("scenes");
 const projectScenes = allScenes
   .filter((s: CollectionEntry<"scenes">) => s.data.project.id === scene.data.project.id)
-  .sort((a: CollectionEntry<"scenes">, b: CollectionEntry<"scenes">) => a.data.sceneNumber - b.data.sceneNumber);
+  // Nothing comes before or after a scene without a place, except in its own episode
+  .filter((s: CollectionEntry<"scenes">) => scene.data.sceneNumber
+    ? s.data.sceneNumber
+    : s.id === scene.id || (scene.data.episode && s.data.episode?.id === scene.data.episode.id))
+  .sort(byScene);
 
 const currentIndex = projectScenes.findIndex((s: CollectionEntry<"scenes">) => s.id === scene.id);
 const prevScene = currentIndex > 0 ? projectScenes[currentIndex - 1] : null;
@@ -90,13 +95,12 @@ const location = (await Promise.all(
 /**
  * Resolve episode reference to get episode number
  */
-let episodeNumber = null;
-let episodeFilterValue = null;
+let episodeNumber: number | undefined;
+const episodeFilterValue = await episodeOf(scene);
 if (scene.data.episode) {
   try {
     const episodeData = await getEntry(scene.data.episode);
     episodeNumber = episodeData?.data?.episodeNumber;
-    episodeFilterValue = `Episode ${episodeNumber}`;
   } catch (error) {
     console.warn(`Could not load episode data:`, error);
   }

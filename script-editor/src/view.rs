@@ -3,9 +3,10 @@
 use dioxus::prelude::*;
 
 use crate::blocks::Kind;
+use crate::files::{Episode, EpisodePlace, UNPLACED};
 use crate::insight::{Effect, Moment, Place, Speaker, ThreadHere};
 use crate::shelf::{Kept, Profiles};
-use crate::state::{App, Drawer, Form, Health, Mark, Marking, Row, episode_name};
+use crate::state::{App, Drawer, Form, Health, Mark, Marking, Moving, Row, in_view};
 
 const KINDS: [(Kind, &str, &str); 6] = [
     (Kind::Scene, "scene", "Scene"),
@@ -20,16 +21,36 @@ const KINDS: [(Kind, &str, &str); 6] = [
 #[derive(Clone, Copy)]
 struct Outline(Memo<Vec<Row>>);
 
-/// The episodes in order, each with its scenes.
-fn by_episode(rows: &[Row]) -> Vec<(String, Vec<Row>)> {
-    let mut episodes: Vec<(String, Vec<Row>)> = Vec::new();
-    for row in rows {
-        match episodes.last_mut() {
-            Some((episode, scenes)) if *episode == row.episode => scenes.push(row.clone()),
-            _ => episodes.push((row.episode.clone(), vec![row.clone()])),
+impl Row {
+    /// Its number and title. A scene without a place has only its title.
+    fn label(&self) -> String {
+        if self.episode == UNPLACED {
+            return self.title.clone();
         }
+        format!("{}. {}", self.number, self.title)
     }
-    episodes
+}
+
+/// The episodes in order, each with its scenes. Those without a place come after the others,
+/// and the scenes that are in none are last. A film is one nameless episode.
+fn by_episode(app: App, rows: &[Row]) -> Vec<(Episode, Vec<Row>)> {
+    let list = |id: &str, title: &str| Episode {
+        id: id.into(),
+        title: title.into(),
+        number: None,
+    };
+    let film = app.film.read().then(|| list("", ""));
+    let episodes = app.episodes.read();
+    let unplaced = list(UNPLACED, "Unplaced scenes");
+    film.into_iter()
+        .chain(episodes.iter().cloned())
+        .chain([unplaced])
+        .map(|episode| {
+            let own = rows.iter().filter(|row| row.episode == episode.id);
+            let own = own.cloned().collect();
+            (episode, own)
+        })
+        .collect()
 }
 
 #[component]
@@ -164,11 +185,13 @@ fn CopiesOpen() -> Element {
     let parts = use_memo(move || app.parts());
     let mut chosen = use_signal(Vec::<String>::new);
     let everyone = parts.read().lines.clone();
-    let view = app.view.read().clone();
-    let what = match view.as_str() {
-        _ if app.film() => "the script".to_string(),
-        "" => "the whole series".to_string(),
-        episode => episode_name(episode),
+    let what = match app.view_name() {
+        None => "the script".to_string(),
+        Some((name, _)) if name.starts_with("Episode ") => name,
+        Some((_, name)) => match app.view.read().as_str() {
+            "" | UNPLACED => format!("the {}", name.to_lowercase()),
+            _ => format!("“{name}”"),
+        },
     };
     // One click makes them all, so it says how many
     let all = everyone.len();
@@ -252,25 +275,23 @@ fn NewScript() -> Element {
 #[component]
 fn Episodes() -> Element {
     let app = use_context::<App>();
-    let Outline(rows) = use_context();
-    let film = use_memo(move || app.film());
-    if film() {
+    if *app.film.read() {
         return rsx! {};
     }
     let view = app.view.read().clone();
-    let mut views: Vec<(String, String)> = by_episode(&rows.read())
-        .into_iter()
-        .map(|(episode, _)| (episode_name(&episode), episode))
-        .collect();
-    views.dedup();
-    views.push(("All".into(), String::new()));
+    let episodes = app.episodes.read();
+    let views = episodes.iter().filter(|episode| episode.number.is_some());
+    let views = views.map(|episode| (episode.name(), episode.full_name(), episode.id.clone()));
+    let all = ("All".into(), "The whole series".into(), String::new());
     rsx! {
         nav { class: "bar-episodes", aria_label: "Episodes",
-            for (name , episode) in views {
+            for (name , title , episode) in views.chain([all]) {
                 button {
+                    key: "{episode}",
                     r#type: "button",
                     aria_pressed: episode == view,
                     aria_label: "{name}",
+                    title,
                     onclick: move |_| app.show(episode.clone()),
                     if let Some(number) = name.strip_prefix("Episode ") {
                         span { class: "bar-word", "Episode " }
@@ -294,9 +315,7 @@ fn Bar() -> Element {
         let row = at
             .as_ref()
             .and_then(|at| rows.read().iter().find(|row| row.id == at.id).cloned());
-        row.map_or("Scenes".into(), |row| {
-            format!("{}. {}", row.number, row.title)
-        })
+        row.map_or("Scenes".into(), |row| row.label())
     });
     let health = use_memo(move || app.health());
     let pages = use_memo(move || app.page_count());
@@ -344,26 +363,17 @@ fn Bar() -> Element {
 fn SceneList() -> Element {
     let app = use_context::<App>();
     let Outline(rows) = use_context();
-    let current = use_memo(move || app.at.read().as_ref().map(|at| at.id.clone()));
-    let film = use_memo(move || app.film());
-    let (mut moving, mut drawer) = (app.moving, app.drawer);
+    let mut drawer = app.drawer;
     let view = app.view.read().clone();
-    let moved = moving.read().clone();
-    let rows = rows.read();
-    if let Some(row) = moved.and_then(|id| rows.iter().find(|row| row.id == id)) {
-        return rsx! {
-            nav { class: "scenes", "data-open": "true", aria_label: "Where the scene goes",
-                p { class: "scenes-moving", "Where should “{row.title}” go?" }
-                button { r#type: "button", class: "scenes-cancel", onclick: move |_| moving.set(None), "Cancel" }
-                for (episode , scenes) in by_episode(&rows) {
-                    if !episode.is_empty() {
-                        h2 { "{episode_name(&episode)}" }
-                    }
-                    Places { episode, scenes, moving: row.id.clone() }
-                }
-            }
-        };
+    let film = *app.film.read();
+    let groups = by_episode(app, &rows.read());
+    if let Some(moving) = app.moving.read().clone() {
+        return rsx! { MoveList { moving, groups } };
     }
+    // The way back to a film from its unplaced scenes is its own list
+    let listed = |episode: &Episode| {
+        episode.id != UNPLACED && (film || in_view(&app.episodes.read(), &view, &episode.id))
+    };
     rsx! {
         nav { class: "scenes", "data-open": app.drawer.read().as_ref() == Some(&Drawer::Scenes), aria_label: "Scenes",
             div { class: "on-phone drawer-top",
@@ -371,39 +381,214 @@ fn SceneList() -> Element {
                 button { r#type: "button", onclick: move |_| app.close_drawer(), "Close" }
             }
             div { class: "on-phone", Episodes {} }
-            for (episode , scenes) in by_episode(&rows).into_iter().filter(|(episode, _)| view.is_empty() || *episode == view) {
-                if view.is_empty() && !episode.is_empty() {
-                    h2 { "{episode_name(&episode)}" }
+            for (episode , scenes) in groups.iter().filter(|(episode, _)| listed(episode)) {
+                if !film && (view.is_empty() || episode.number.is_none()) {
+                    h2 { "{episode.full_name()}" }
                 }
-                for row in scenes {
-                    button {
-                        key: "{row.id}",
-                        r#type: "button",
-                        "data-link": "{row.id}",
-                        aria_current: if current.read().as_ref() == Some(&row.id) { "true" },
-                        onclick: move |_| app.go(&row.id),
-                        span { class: "scenes-number", "{row.number}" }
-                        span {
-                            "{row.title}"
-                            if row.spare || row.conflict {
-                                strong { " · two versions" }
-                            }
-                        }
-                    }
+                for row in scenes.iter().cloned() {
+                    SceneLink { key: "{row.id}", row }
                 }
             }
-            if !film() {
-                button { r#type: "button", class: "scenes-episode", onclick: move |_| app.new_episode(), "Add an episode" }
+            if !film {
+                button { r#type: "button", class: "scenes-episode", onclick: move |_| app.new_episode(String::new()), "Add an episode" }
             }
+            Unplaced { groups: groups.clone() }
             button { r#type: "button", class: "on-phone drawer-pdf", onclick: move |_| { app.close_drawer(); app.pdf() }, "Save a PDF of what's in view" }
             button { r#type: "button", class: "on-phone drawer-pdf", onclick: move |_| drawer.set(Some(Drawer::Copies)), "Copies for a table read" }
         }
     }
 }
 
+#[component]
+fn SceneLink(row: Row) -> Element {
+    let app = use_context::<App>();
+    let current = app.at.read().as_ref().is_some_and(|at| at.id == row.id);
+    rsx! {
+        button {
+            r#type: "button",
+            "data-link": "{row.id}",
+            aria_current: if current { "true" },
+            onclick: move |_| app.visit(&row.id),
+            span { class: "scenes-number", if row.episode != UNPLACED { "{row.number}" } }
+            span {
+                "{row.title}"
+                if row.spare || row.conflict {
+                    strong { " · two versions" }
+                }
+            }
+        }
+    }
+}
+
+/// The scenes and the episodes that have no place in the script yet.
+#[component]
+fn Unplaced(groups: Vec<(Episode, Vec<Row>)>) -> Element {
+    let app = use_context::<App>();
+    let mut form = app.form;
+    let film = *app.film.read();
+    let open = form.read().clone();
+    let view = app.view.read().clone();
+    let loose = groups.iter().filter(|(episode, _)| episode.id == UNPLACED);
+    let loose = loose.flat_map(|(_, scenes)| scenes.iter().cloned());
+    let episodes = groups.iter().filter(|(episode, _)| {
+        episode.number.is_none() && !episode.id.is_empty() && episode.id != UNPLACED
+    });
+    rsx! {
+        div { class: "scenes-unplaced", role: "group", aria_label: "Unplaced",
+            h2 { "Unplaced" }
+            for row in loose {
+                SceneLink { key: "{row.id}", row }
+            }
+            for (episode , scenes) in episodes.cloned() {
+                button {
+                    key: "{episode.id}",
+                    r#type: "button",
+                    class: "scenes-draft",
+                    aria_label: "{episode.name()}",
+                    aria_current: if view == episode.id { "true" },
+                    onclick: move |_| app.show(episode.id.clone()),
+                    span { "{episode.name()}" }
+                    small { if scenes.len() == 1 { "episode, 1 scene" } else { "episode, {scenes.len()} scenes" } }
+                }
+            }
+            if open == Some(Form::NewUnplaced) {
+                form {
+                    class: "mark-form",
+                    onsubmit: move |event| {
+                        event.prevent_default();
+                        app.add_scene(None, typed(&event, "title"), typed(&event, "heading"));
+                    },
+                    label {
+                        "Title"
+                        input { name: "title", onmounted: focus }
+                    }
+                    label {
+                        "Heading"
+                        input { name: "heading", placeholder: "INT. PLACE - DAY" }
+                    }
+                    div {
+                        button { r#type: "submit", "Add scene" }
+                        button { r#type: "button", onclick: move |_| form.set(None), "Cancel" }
+                    }
+                }
+            } else if open == Some(Form::NewUnplacedEpisode) {
+                form {
+                    class: "mark-form",
+                    onsubmit: move |event| {
+                        event.prevent_default();
+                        app.new_episode(typed(&event, "title"));
+                    },
+                    label {
+                        "Title of the episode"
+                        input { name: "title", required: true, pattern: ".*\\S.*", onmounted: focus }
+                    }
+                    div {
+                        button { r#type: "submit", "Add episode" }
+                        button { r#type: "button", onclick: move |_| form.set(None), "Cancel" }
+                    }
+                }
+            } else {
+                button { r#type: "button", class: "scenes-episode", onclick: move |_| form.set(Some(Form::NewUnplaced)), "Add an unplaced scene" }
+                if !film {
+                    button { r#type: "button", class: "scenes-episode", onclick: move |_| form.set(Some(Form::NewUnplacedEpisode)), "Add an unplaced episode" }
+                }
+            }
+        }
+    }
+}
+
+/// The list while something moves: every place where it can go.
+#[component]
+fn MoveList(moving: Moving, groups: Vec<(Episode, Vec<Row>)>) -> Element {
+    let app = use_context::<App>();
+    let mut own = app.moving;
+    let title = match &moving {
+        Moving::Scene(id) => {
+            let mut rows = groups.iter().flat_map(|(_, rows)| rows);
+            rows.find(|row| row.id == *id).map(|row| row.title.clone())
+        }
+        Moving::Episode(id) => {
+            let mut episodes = groups.iter().map(|(episode, _)| episode);
+            let episode = episodes.find(|episode| episode.id == *id);
+            episode.map(Episode::full_name)
+        }
+    };
+    let title = title.unwrap_or_default();
+    rsx! {
+        nav { class: "scenes", "data-open": "true", aria_label: "Where it goes",
+            p { class: "scenes-moving", "Where should “{title}” go?" }
+            button { r#type: "button", class: "scenes-cancel", onclick: move |_| own.set(None), "Cancel" }
+            match moving {
+                Moving::Scene(id) => rsx! {
+                    for (episode , scenes) in groups {
+                        if !episode.id.is_empty() {
+                            h2 { "{episode.full_name()}" }
+                        }
+                        Places { list: if episode.id.is_empty() { String::new() } else { episode.full_name() }, episode: episode.id, scenes, moving: id.clone() }
+                    }
+                },
+                Moving::Episode(id) => rsx! {
+                    EpisodePlaces { episodes: groups.into_iter().map(|(episode, _)| episode).collect::<Vec<_>>(), moving: id }
+                },
+            }
+        }
+    }
+}
+
+/// The episodes that have a place, with the places between them.
+#[component]
+fn EpisodePlaces(episodes: Vec<Episode>, moving: String) -> Element {
+    let app = use_context::<App>();
+    let placed: Vec<Episode> = episodes
+        .into_iter()
+        .filter(|episode| episode.number.is_some())
+        .collect();
+    let from = placed.iter().position(|episode| episode.id == moving);
+    let button = |place: EpisodePlace, text: &'static str, name: String| {
+        let id = moving.clone();
+        rsx! {
+            button {
+                r#type: "button",
+                class: "place",
+                aria_label: name,
+                onclick: move |_| app.move_episode(id.clone(), place.clone()),
+                "{text}"
+            }
+        }
+    };
+    let place = |index: usize| {
+        // Right before and after itself is where it is now
+        if from.is_some_and(|from| index == from || index == from + 1) {
+            return rsx! {};
+        }
+        let (place, name) = match placed.get(index) {
+            Some(next) => (
+                EpisodePlace::Before(next.id.clone()),
+                format!("Put it before {}", next.full_name()),
+            ),
+            None => (EpisodePlace::Last, "Put it last".to_string()),
+        };
+        button(place, "Put it here", name)
+    };
+    rsx! {
+        {place(0)}
+        for (index , episode) in placed.iter().enumerate() {
+            div { class: "scenes-row", "data-moving": episode.id == moving,
+                span { class: "scenes-number", "{index + 1}" }
+                span { if episode.title.is_empty() { "{episode.name()}" } else { "{episode.title}" } }
+            }
+            {place(index + 1)}
+        }
+        if from.is_some() {
+            h2 { "Unplaced" }
+            {button(EpisodePlace::None, "Take it out of the order", "Take it out of the order".into())}
+        }
+    }
+}
+
 /// The scenes of an episode with the places between them where the moving scene can go.
 #[component]
-fn Places(episode: String, scenes: Vec<Row>, moving: String) -> Element {
+fn Places(list: String, episode: String, scenes: Vec<Row>, moving: String) -> Element {
     let app = use_context::<App>();
     let from = scenes.iter().position(|row| row.id == moving);
     let place = |index: usize| {
@@ -413,10 +598,16 @@ fn Places(episode: String, scenes: Vec<Row>, moving: String) -> Element {
         }
         let (id, episode) = (moving.clone(), episode.clone());
         let before = scenes.get(index).map(|row| row.id.clone());
+        let name = match scenes.get(index) {
+            Some(next) => format!("Put it before {}", next.title),
+            None if list.is_empty() => "Put it last".to_string(),
+            None => format!("Put it last in {list}"),
+        };
         rsx! {
             button {
                 r#type: "button",
                 class: "place",
+                aria_label: name,
                 onclick: move |_| app.move_to(id.clone(), episode.clone(), before.clone()),
                 "Put it here"
             }
@@ -426,12 +617,21 @@ fn Places(episode: String, scenes: Vec<Row>, moving: String) -> Element {
         {place(0)}
         for (index , row) in scenes.iter().enumerate() {
             div { class: "scenes-row", "data-moving": row.id == moving,
-                span { class: "scenes-number", "{row.number}" }
+                span { class: "scenes-number", if row.episode != UNPLACED { "{row.number}" } }
                 span { "{row.title}" }
             }
             {place(index + 1)}
         }
     }
+}
+
+/// A scene on the page, or an episode that has none.
+struct Section {
+    key: String,
+    episode: String,
+    /// The episode that starts here, and whether it has no scenes.
+    begins: Option<(Episode, bool)>,
+    row: Option<Row>,
 }
 
 #[component]
@@ -440,17 +640,44 @@ fn Script() -> Element {
     let Outline(rows) = use_context();
     let view = app.view.read().clone();
     let form = app.form.read().clone();
-    let rows = rows.read();
+    let episodes = app.episodes.read();
+    // One flat list: a scene that moves to another episode keeps its place to type
+    let mut sections = Vec::new();
+    for (episode, scenes) in by_episode(app, &rows.read()) {
+        if scenes.is_empty() && episode.id != UNPLACED {
+            sections.push(Section {
+                key: format!("episode {}", episode.id),
+                episode: episode.id.clone(),
+                begins: Some((episode, true)),
+                row: None,
+            });
+            continue;
+        }
+        let mut begins = (!episode.id.is_empty()).then(|| (episode.clone(), false));
+        for row in scenes {
+            sections.push(Section {
+                key: row.id.clone(),
+                episode: episode.id.clone(),
+                begins: begins.take(),
+                row: Some(row),
+            });
+        }
+    }
     rsx! {
         main { class: "paper",
-            for (index , row) in rows.iter().enumerate() {
+            for Section { key , episode , begins , row } in sections {
                 section {
-                    key: "{row.id}",
+                    key: "{key}",
                     class: "scene-part",
-                    hidden: !view.is_empty() && row.episode != view,
-                    if view.is_empty() && !row.episode.is_empty() && (index == 0 || rows[index - 1].episode != row.episode) {
-                        h2 { class: "episode-title", "{episode_name(&row.episode)}" }
+                    hidden: !in_view(&episodes, &view, &episode),
+                    if let Some((episode, empty)) = begins {
+                        EpisodeTitle {
+                            renaming: form == Some(Form::RenameEpisode(episode.id.clone())),
+                            episode,
+                            empty,
+                        }
                     }
+                    if let Some(row) = row {
                     SceneLabel { row: row.clone(), renaming: form == Some(Form::Rename(row.id.clone())) }
                     if row.spare && !row.conflict {
                         Versions { id: row.id.clone() }
@@ -471,6 +698,54 @@ fn Script() -> Element {
                     if form == Some(Form::AddAfter(row.id.clone())) {
                         NewScene { after: row.id.clone() }
                     }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[component]
+fn EpisodeTitle(episode: Episode, empty: bool, renaming: bool) -> Element {
+    let app = use_context::<App>();
+    let (mut form, mut moving) = (app.form, app.moving);
+    if episode.id == UNPLACED {
+        return rsx! {
+            h2 { class: "episode-title", "{episode.title}" }
+            p { class: "scene-label", "The page count and the PDF of the script leave these out until they have a place." }
+        };
+    }
+    let [to_rename, to_move, to_fill, to_delete] = [(); 4].map(|()| episode.id.clone());
+    rsx! {
+        h2 { class: "episode-title", "{episode.full_name()}" }
+        if renaming {
+            form {
+                class: "scene-form",
+                onsubmit: move |event| {
+                    event.prevent_default();
+                    app.rename_episode(to_rename.clone(), typed(&event, "title"));
+                },
+                label {
+                    "Title of the episode"
+                    input { name: "title", initial_value: "{episode.title}", onmounted: focus }
+                }
+                button { r#type: "submit", "Save title" }
+                button { r#type: "button", onclick: move |_| form.set(None), "Cancel" }
+            }
+        } else {
+            div { class: "scene-label episode-label",
+                span {
+                    if episode.number.is_none() {
+                        "This episode has no place in the series yet."
+                    }
+                }
+                div { class: "scene-actions",
+                    button { r#type: "button", onclick: move |_| form.set(Some(Form::RenameEpisode(to_rename.clone()))), "Rename episode" }
+                    button { r#type: "button", onclick: move |_| moving.set(Some(Moving::Episode(to_move.clone()))), "Move episode" }
+                    if empty {
+                        button { r#type: "button", onclick: move |_| app.add_first(to_fill.clone()), "Add a scene" }
+                        button { r#type: "button", onclick: move |_| app.delete_episode(to_delete.clone()), "Delete episode" }
+                    }
                 }
             }
         }
@@ -487,10 +762,10 @@ fn SceneLabel(row: Row, renaming: bool) -> Element {
     let [to_rename, to_move, to_add, to_delete] = [(); 4].map(|()| row.id.clone());
     rsx! {
         div { class: "scene-label",
-            span { "{row.number}. {row.title}" }
+            span { "{row.label()}" }
             div { class: "scene-actions",
                 button { r#type: "button", onclick: move |_| form.set(Some(Form::Rename(to_rename.clone()))), "Rename" }
-                button { r#type: "button", onclick: move |_| moving.set(Some(to_move.clone())), "Move" }
+                button { r#type: "button", onclick: move |_| moving.set(Some(Moving::Scene(to_move.clone()))), "Move" }
                 button { r#type: "button", onclick: move |_| form.set(Some(Form::AddAfter(to_add.clone()))), "Add scene after" }
                 button { r#type: "button", onclick: move |_| app.delete(to_delete.clone()), "Delete" }
             }
@@ -557,7 +832,7 @@ fn NewScene(after: String) -> Element {
             class: "scene-form scene-new",
             onsubmit: move |event| {
                 event.prevent_default();
-                app.add_after(after.clone(), typed(&event, "title"), typed(&event, "heading"));
+                app.add_scene(Some(after.clone()), typed(&event, "title"), typed(&event, "heading"));
             },
             label {
                 "Title"
@@ -698,13 +973,22 @@ fn Person(name: String, file: Option<String>) -> Element {
 
 #[component]
 fn About(speaker: Speaker) -> Element {
+    let app = use_context::<App>();
     let company: Vec<String> = speaker
         .company
         .iter()
         .map(|(name, scenes)| format!("{name}\u{a0}{scenes}"))
         .collect();
     let company = company.join(", ");
-    let film = speaker.episodes.iter().all(|(name, ..)| name.is_empty());
+    let film = *app.film.read();
+    let episodes = app.episodes.read();
+    let short = |id: &str| {
+        let number = episodes
+            .iter()
+            .find(|ep| ep.id == id)
+            .and_then(|ep| ep.number);
+        number.map_or("Unplaced".into(), |number| format!("Ep {number}"))
+    };
     rsx! {
         h2 { class: "beside-name",
             Person { name: speaker.name.clone(), file: speaker.file.clone() }
@@ -719,7 +1003,7 @@ fn About(speaker: Speaker) -> Element {
             ol { class: "beside-episodes", aria_label: "Lines in each episode",
                 for (name , lines , here) in speaker.episodes.iter() {
                     li { key: "{name}", "data-here": *here,
-                        span { "Ep {name.trim_start_matches(\"episode-\")}" }
+                        span { "{short(name)}" }
                         strong { "{lines}" }
                     }
                 }
@@ -727,7 +1011,9 @@ fn About(speaker: Speaker) -> Element {
         }
         p {
             if speaker.before.is_none() && speaker.after.is_none() {
-                "Speaks only in this scene."
+                if speaker.scene == speaker.series {
+                    "Speaks only in this scene."
+                }
             } else {
                 Way { before: speaker.before.clone(), after: speaker.after.clone(), first: "First scene they speak in", last: "last scene they speak in" }
             }
@@ -911,7 +1197,7 @@ fn ThreadNote(thread: ThreadHere, scene: String) -> Element {
     let start = use_hook(|| changing.is_some());
     let effects: Vec<&str> = thread.effects.iter().map(|effect| effect.name()).collect();
     let effects = effects.join(", ");
-    let last = if thread.closes {
+    let last = if thread.closes || !thread.placed {
         "no later scene"
     } else {
         "no later scene, never closed"
@@ -951,7 +1237,10 @@ fn ThreadNote(thread: ThreadHere, scene: String) -> Element {
             }
         }
         p { class: "thread-way",
-            Way { before: thread.before.clone(), after: thread.after.clone(), first: "Starts here", last }
+            // Nothing comes before or after a scene without a place
+            if thread.placed || thread.before.is_some() || thread.after.is_some() {
+                Way { before: thread.before.clone(), after: thread.after.clone(), first: "Starts here", last }
+            }
             if thread.moments.is_empty() && adding.is_none() {
                 " · "
                 button { r#type: "button", onclick: { let mut mark = mark.clone(); move |_| mark(None) }, "add to this scene" }
