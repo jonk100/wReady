@@ -310,7 +310,7 @@ fn a_quote_goes_in_its_own_part_and_can_be_undone() {
     let app = App::start("quote", COMPUTER);
     let before = app.file(JIMMY);
     app.press("Characters");
-    app.press_in("Characters and locations", "Jimmy");
+    app.press_in("Characters, locations and ideas", "Jimmy");
     app.press("Quote");
     app.press("Add");
     app.sees("Write what they say first.");
@@ -323,7 +323,7 @@ fn a_quote_goes_in_its_own_part_and_can_be_undone() {
     let after = app.file(JIMMY);
     assert!(after.contains("I was never here."), "{after}");
     assert!(after.contains("to Bob, on the roof"), "{after}");
-    app.press_in("Characters and locations", "Undo");
+    app.press_in("Characters, locations and ideas", "Undo");
     app.saved(JIMMY, |text| text == before);
 }
 
@@ -332,7 +332,7 @@ fn an_age_must_be_a_number() {
     let app = App::start("age", COMPUTER);
     let before = app.file(JIMMY);
     app.press("Characters");
-    app.press_in("Characters and locations", "Jimmy");
+    app.press_in("Characters, locations and ideas", "Jimmy");
     app.press("Age 38");
     assert_eq!(app.value("Age"), "38");
     app.fill("Age", "blue");
@@ -346,7 +346,7 @@ fn an_age_must_be_a_number() {
 
     // Someone who grows older during the script
     app.press("‹ Characters");
-    app.press_in("Characters and locations", "Mia");
+    app.press_in("Characters, locations and ideas", "Mia");
     app.press("Detail");
     app.choose("Detail", "Age");
     app.fill("Age in Act 2", "27");
@@ -361,7 +361,7 @@ fn a_relationship_waits_until_it_is_added() {
     let app = App::start("relationship", COMPUTER);
     let before = app.file(JIMMY);
     app.press("Characters");
-    app.press_in("Characters and locations", "Jimmy");
+    app.press_in("Characters, locations and ideas", "Jimmy");
     app.press("Relationship");
     app.press("Add");
     app.sees("Choose the other character first.");
@@ -369,10 +369,10 @@ fn a_relationship_waits_until_it_is_added() {
     app.fill("What Gary is to Jimmy", "his boss");
     app.fill("More about it (optional)", "Pays late.");
     // Closed by accident: what was typed is still there
-    app.press_in("Characters and locations", "Close");
+    app.press_in("Characters, locations and ideas", "Close");
     assert_eq!(app.file(JIMMY), before);
     app.press("Characters");
-    app.press_in("Characters and locations", "Jimmy");
+    app.press_in("Characters, locations and ideas", "Jimmy");
     app.press("Relationship");
     app.choose("Jimmy and", "Gary");
     assert_eq!(app.value("What Gary is to Jimmy"), "his boss");
@@ -395,7 +395,7 @@ fn a_relationship_survives(name: &str, size: &str) {
         app.press_in("About this place in the script", "JIMMY");
     } else {
         app.press("Characters");
-        app.press_in("Characters and locations", "Jimmy");
+        app.press_in("Characters, locations and ideas", "Jimmy");
     }
     app.press("Relationship");
     app.choose("Jimmy and", "Gary");
@@ -413,7 +413,7 @@ fn a_relationship_survives(name: &str, size: &str) {
     });
     app.sees("Added to Relationships");
     app.ended_after("\"texts\":{}");
-    app.gone("Characters and locations");
+    app.gone("Characters, locations and ideas");
     app.gone("More about it");
 }
 
@@ -430,7 +430,7 @@ fn a_relationship_survives_the_end_of_the_app_on_a_phone() {
 #[test]
 fn every_form_of_a_profile_keeps_what_was_typed() {
     let mut app = App::start("kept-all", COMPUTER);
-    let shelf = "Characters and locations";
+    let shelf = "Characters, locations and ideas";
     app.press("Characters");
     app.press("New character");
     app.fill("Name", "Aunt Lou");
@@ -476,7 +476,7 @@ fn the_text_of_a_part_is_kept_and_says_when_the_file_changed() {
     let text = "The text of this part. Empty it to take the part away.";
     let before = app.file(JIMMY);
     app.press("Characters");
-    app.press_in("Characters and locations", "Jimmy");
+    app.press_in("Characters, locations and ideas", "Jimmy");
     app.press("Edit Notes");
     app.fill(text, "- Always early.");
     app.ended_after("Always early.");
@@ -487,7 +487,7 @@ fn the_text_of_a_part_is_kept_and_says_when_the_file_changed() {
     fs::write(app.path(JIMMY), &other).unwrap();
     app.ended_after("Always early.");
     assert_eq!(app.value(text), "- Always early.");
-    app.sees("This part has changed");
+    app.sees("This has changed since");
     app.sees("Always lost.");
     assert_eq!(app.file(JIMMY), other);
     app.press("Save");
@@ -579,7 +579,7 @@ fn a_new_profile_can_be_undone_and_is_kept() {
     app.press("Make it");
     let lou = "cold-water/characters/aunt-lou.md";
     app.saved(lou, |text| text.contains("Aunt Lou"));
-    app.press_in("Characters and locations", "Undo");
+    app.press_in("Characters, locations and ideas", "Undo");
     app.saved(lou, str::is_empty);
     let kept = app
         .folder
@@ -593,7 +593,7 @@ fn a_location_takes_any_fact() {
     let shed = "cold-water/locations/shed.md";
     app.press("Characters");
     app.press("Locations");
-    app.press_in("Characters and locations", "Shed");
+    app.press_in("Characters, locations and ideas", "Shed");
     app.press("Detail");
     app.choose("Detail", "Something else…");
     app.fill("What it is", "Owner");
@@ -602,6 +602,101 @@ fn a_location_takes_any_fact() {
     app.saved(shed, |text| {
         text.contains("Smells of tar.") && text.contains("Owner") && text.contains("Gary's uncle")
     });
+}
+
+/// The files with ideas, with what they say.
+fn ideas(app: &App) -> Vec<(String, String)> {
+    let folder = fs::read_dir(app.path("cold-water/ideas"));
+    let files = folder.into_iter().flatten().flatten().map(|file| {
+        let name = file.file_name().into_string().unwrap();
+        let text = fs::read_to_string(file.path()).unwrap_or_default();
+        (name, text)
+    });
+    files.filter(|(name, _)| !name.starts_with('.')).collect()
+}
+
+fn an_idea_finds_its_place(name: &str, size: &str) {
+    const SHELF: &str = "Characters, locations and ideas";
+    let mut app = App::start(name, size);
+    let before = app.file(JIMMY);
+    app.press("Ideas");
+    app.press("Keep it");
+    app.sees("Write something first.");
+    let label = "Write anything down. Give it a place later.";
+    app.fill(label, "The dog knows");
+    // Typed, but not kept when the app ends
+    app.ended_after("The dog knows");
+    assert_eq!(app.value(label), "The dog knows");
+    app.press("Keep it");
+    app.gone("Write something first.");
+    let day = "202"; // The day is under it
+    app.sees(day);
+    assert_eq!(app.value(label), "");
+    let all = ideas(&app);
+    assert_eq!(all.len(), 1);
+    assert_eq!(all[0].1, "The dog knows\n");
+    let file = format!("cold-water/ideas/{}", all[0].0);
+
+    let open = |start: &str| app.act("pressStart", json!([start, SHELF]));
+    open("The dog knows");
+    app.press("Edit");
+    app.fill("Your idea. Empty it to delete it.", "The dog knows it all");
+    app.press("Save");
+    app.saved(&file, |text| text == "The dog knows it all\n");
+
+    // To a character, and back
+    app.press_in("Move it to", "Character");
+    app.press("Move it");
+    app.sees("Choose a character first.");
+    app.choose("Which character", "Jimmy");
+    app.choose("What it is", "Something they say");
+    app.press("Move it");
+    app.sees("Moved to the quotes of Jimmy.");
+    app.saved(JIMMY, |text| text.contains("- \"The dog knows it all\""));
+    assert!(ideas(&app).is_empty());
+    app.press_in(SHELF, "Undo");
+    app.saved(JIMMY, |text| text == before);
+    app.saved(&file, |text| text == "The dog knows it all\n");
+
+    // To a thread that is there
+    open("The dog knows it all");
+    app.press_in("Move it to", "Thread");
+    app.choose("Which thread", "The ladder");
+    app.press("Move it");
+    app.sees("Moved to the notes of the thread “The ladder”.");
+    app.saved("cold-water/threads/the-ladder.md", |text| {
+        text.contains("notes: \"The dog knows it all\"")
+    });
+    app.press_in(SHELF, "Undo");
+
+    // To a new scene
+    open("The dog knows it all");
+    app.press_in("Move it to", "New scene");
+    app.fill("Title of the scene (optional)", "The dog");
+    app.press("Move it");
+    app.sees("It is the unplaced scene “The dog” now.");
+    let scene = "cold-water/scenes/the-dog.mdx";
+    app.saved(scene, |text| text.contains("a-The dog knows it all"));
+    app.press_in(SHELF, "Undo");
+    app.saved(scene, str::is_empty);
+    open("The dog knows it all");
+    app.press_in(SHELF, "Delete");
+    app.sees("Deleted.");
+    app.saved(&file, str::is_empty);
+    app.press_in(SHELF, "Undo");
+    app.saved(&file, |text| text == "The dog knows it all\n");
+    app.press_in(SHELF, "Close");
+    app.gone("The dog knows it all");
+}
+
+#[test]
+fn an_idea_is_written_down_and_moved() {
+    an_idea_finds_its_place("idea", COMPUTER);
+}
+
+#[test]
+fn an_idea_is_written_down_and_moved_on_a_phone() {
+    an_idea_finds_its_place("idea-phone", PHONE);
 }
 
 #[test]
@@ -888,9 +983,9 @@ fn everything_can_be_reached_on_a_phone() {
     app.fill("Note", "Afraid of dogs.");
     app.press("Add");
     app.saved(JIMMY, |text| text.contains("Afraid of dogs."));
-    app.press_in("Characters and locations", "Undo");
+    app.press_in("Characters, locations and ideas", "Undo");
     app.saved(JIMMY, |text| text == before);
-    app.press_in("Characters and locations", "Close");
+    app.press_in("Characters, locations and ideas", "Close");
 
     app.press("Threads");
     app.press("Add a thread");

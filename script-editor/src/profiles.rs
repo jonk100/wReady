@@ -350,7 +350,8 @@ fn fact_lines(front: &[String], key: &str) -> Option<(usize, usize)> {
     Some((first, end))
 }
 
-fn set_fact(raw: &str, key: &str, value: Option<&Value>) -> Result<String> {
+/// The file with another value for one of the facts at the top, or without it.
+pub fn set_fact(raw: &str, key: &str, value: Option<&Value>) -> Result<String> {
     let (front, body) = split_file(raw);
     let mut lines = lines_of(front);
     let place = fact_lines(&lines, key);
@@ -380,7 +381,7 @@ fn set_fact(raw: &str, key: &str, value: Option<&Value>) -> Result<String> {
         Some(place) => place,
         None => {
             let close = lines.iter().rposition(|line| line.trim_end() == "---");
-            let mut at = close.context("the profile has no facts at the top")?;
+            let mut at = close.context("the file has no facts at the top")?;
             while lines[at - 1].trim().is_empty() {
                 at -= 1;
             }
@@ -397,7 +398,7 @@ fn set_fact(raw: &str, key: &str, value: Option<&Value>) -> Result<String> {
     };
     ensure!(
         read_facts(&next).is_ok_and(|now| now == meant),
-        "the profile is laid out in a way wReady can't change"
+        "the file is laid out in a way wReady can't change"
     );
     Ok(next)
 }

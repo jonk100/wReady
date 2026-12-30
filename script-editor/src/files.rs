@@ -21,9 +21,10 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use anyhow::{Context, Result};
 
 use crate::blocks::{
-    drop_field, field, heading_facts, put_field, quoted, set_field, split_file, sync_heading,
+    self, Block, Kind, drop_field, field, heading_facts, put_field, quoted, set_field, split_file,
+    sync_heading,
 };
-use crate::insight::{Moment, Notes, Person};
+use crate::insight::{Idea, Moment, Notes, Person};
 use crate::profiles::{self, Profile, Sort};
 use crate::threads::{self, Change};
 
@@ -163,6 +164,36 @@ pub enum Saved {
 /// `s1-name.sync-conflict-20261229-071403-ABCDEFG.mdx` is the spare one of `s1-name.mdx`.
 const SPARE: &str = ".sync-conflict-";
 
+/// A file of any kind before and after a change: `None` when it wasn't there.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Written {
+    pub kind: &'static str,
+    pub id: String,
+    pub back: Option<String>,
+    pub known: Option<String>,
+}
+
+/// Something that is there already, by its id, or a new one with this name.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Named {
+    Known(String),
+    New(String),
+}
+
+/// Where an idea goes.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Target {
+    Note(Sort, Named),
+    /// Something a character says.
+    Quote(Named),
+    /// The description of a new thread, or the notes of one that is there.
+    Thread(Named),
+    /// The first words of a new scene without a place, with this title.
+    Scene(String),
+}
+
+const IDEAS: &str = "ideas";
+
 /// The wReady folder. The lock makes each change read and write a file in one go, so a save
 /// and a renumbering of the same scene can't undo each other.
 #[derive(Clone)]
@@ -243,6 +274,10 @@ fn slug(title: &str) -> String {
     } else {
         words.join("-")
     }
+}
+
+fn idea_file(text: &str) -> String {
+    format!("{}\n", text.replace("\r\n", "\n").trim())
 }
 
 /// Whether an episode's title is more than its number.
@@ -798,7 +833,7 @@ impl Library {
         Ok(fs::rename(self.deleted(id), file)?)
     }
 
-    /// The characters and the threads of a project.
+    /// The characters, the threads and the ideas of a project.
     pub fn notes(&self, project: &str) -> Notes {
         let mut notes = Notes::default();
         for sort in Sort::ALL {
@@ -837,6 +872,7 @@ impl Library {
                 Err(_) => notes.problems.push(shown("threads", &id)),
             }
         }
+        notes.ideas = self.ideas(project, &mut notes.problems);
         notes
     }
 
@@ -850,18 +886,202 @@ impl Library {
         Ok((current, next))
     }
 
-    /// Puts the file of a thread or a profile back, unless it was changed again since. One
-    /// that wasn't there before goes to `.backups/deleted/`.
-    pub fn put_back(&self, kind: &str, id: &str, known: &str, back: Option<&str>) -> Result<()> {
+    /// Puts files back as they were, unless one of them was changed again since. Those that
+    /// weren't there before go to `.backups/deleted/`.
+    pub fn put_back(&self, files: &[Written]) -> Result<()> {
         let _lock = self.lock();
-        let (name, current) = self.text_of(kind, id)?;
-        anyhow::ensure!(current == known, "it was changed again since");
-        if let Some(back) = back {
-            return self.write_text(kind, &name, &current, back);
+        let now = |file: &Written| self.text_of(file.kind, &file.id).ok();
+        for file in files {
+            let current = now(file).map(|(_, raw)| raw);
+            anyhow::ensure!(current == file.known, "it was changed again since");
         }
-        let kept = self.0.join(".backups/deleted").join(inside(kind, &name));
+        for file in files {
+            match (now(file), &file.back) {
+                (Some((name, current)), Some(back)) => {
+                    self.write_text(file.kind, &name, &current, back)?;
+                }
+                (Some((name, _)), None) => self.take_away(file.kind, &name)?,
+                (None, Some(back)) => {
+                    replace_file(&self.place(file.kind, &format!("{}.md", file.id)), back)?;
+                }
+                (None, None) => {}
+            }
+        }
+        Ok(())
+    }
+
+    /// Moves a file to `.backups/deleted/`.
+    fn take_away(&self, kind: &str, name: &str) -> Result<()> {
+        let kept = self.0.join(".backups/deleted").join(inside(kind, name));
         fs::create_dir_all(kept.parent().unwrap_or(&self.0))?;
-        Ok(fs::rename(self.place(kind, &name), kept)?)
+        Ok(fs::rename(self.place(kind, name), kept)?)
+    }
+
+    /// What was written down for a script, the newest first. A second version from another
+    /// device is an idea of its own, so nothing is lost.
+    fn ideas(&self, project: &str, problems: &mut Vec<String>) -> Vec<Idea> {
+        let mut spares = Vec::new();
+        let mut found = self.texts(IDEAS, project, problems, &mut spares);
+        for spare in spares {
+            let name = spare.rsplit('/').next().unwrap_or_default();
+            let id = format!("{project}/{name}");
+            if let Ok((_, raw)) = self.text_of(IDEAS, &id)
+                && !found.iter().any(|(_, text)| text.trim() == raw.trim())
+            {
+                found.push((id, raw.replace("\r\n", "\n")));
+            }
+        }
+        found.sort();
+        let ideas = found.into_iter().rev().map(|(id, raw)| Idea {
+            id,
+            text: raw.trim().to_string(),
+        });
+        ideas.filter(|idea| !idea.text.is_empty()).collect()
+    }
+
+    /// Writes an idea down, in a file named after the time.
+    pub fn new_idea(&self, project: &str, text: &str) -> Result<()> {
+        let _lock = self.lock();
+        let time = jiff::ZonedDateTime::now()
+            .strftime("%Y-%m-%d-%H%M%S")
+            .to_string();
+        fs::create_dir_all(self.place(IDEAS, project))?;
+        for extra in 1.. {
+            let name = match extra {
+                1 => format!("{project}/{time}.md"),
+                extra => format!("{project}/{time}-{extra}.md"),
+            };
+            match fs::File::create_new(self.place(IDEAS, &name)) {
+                Ok(mut file) => return Ok(file.write_all(idea_file(text).as_bytes())?),
+                Err(error) if error.kind() == ErrorKind::AlreadyExists => {}
+                Err(error) => return Err(error.into()),
+            }
+        }
+        unreachable!("there is always another number")
+    }
+
+    pub fn edit_idea(&self, id: &str, text: &str) -> Result<()> {
+        let _lock = self.lock();
+        let (name, current) = self.text_of(IDEAS, id)?;
+        self.write_text(IDEAS, &name, &current, &idea_file(text))
+    }
+
+    /// Takes an idea out of the list. `text` is what it said when that was decided.
+    pub fn delete_idea(&self, id: &str, text: &str) -> Result<Written> {
+        let _lock = self.lock();
+        let (name, current) = self.idea(id, text)?;
+        self.take_away(IDEAS, &name)?;
+        Ok(Written {
+            kind: IDEAS,
+            id: id.into(),
+            back: Some(current),
+            known: None,
+        })
+    }
+
+    fn idea(&self, id: &str, text: &str) -> Result<(String, String)> {
+        let (name, current) = self.text_of(IDEAS, id)?;
+        let same = current.replace("\r\n", "\n").trim() == text;
+        anyhow::ensure!(same, "it was changed on another device in the meantime");
+        Ok((name, current))
+    }
+
+    /// Writes an idea where it belongs and takes it out of the list, in that order. Returns
+    /// both files, to put them back. Only a new scene needs the order of the script.
+    pub fn move_idea(
+        &self,
+        project: &str,
+        idea: &Idea,
+        target: Target,
+        order: Order,
+    ) -> Result<Vec<Written>> {
+        self.idea(&idea.id, &idea.text)?;
+        let text = idea.text.clone();
+        let there = match target {
+            Target::Note(sort, to) => {
+                let section = profiles::NOTES.to_string();
+                self.write_in_profile(project, sort, to, &profiles::Change::Note { section, text })?
+            }
+            Target::Quote(to) => {
+                let about = String::new();
+                let change = profiles::Change::Quote { text, about };
+                self.write_in_profile(project, Sort::Character, to, &change)?
+            }
+            Target::Thread(Named::Known(id)) => self.add_to_thread(id, &text)?,
+            Target::Thread(Named::New(title)) => {
+                let raw = threads::create(project, &title, &text, None);
+                let id = self.create_thread(project, &title, &raw)?;
+                Written {
+                    kind: "threads",
+                    id,
+                    back: None,
+                    known: Some(raw),
+                }
+            }
+            Target::Scene(title) => self.scene_from(project, order, &title, &text)?,
+        };
+        let gone = self.delete_idea(&idea.id, &idea.text);
+        let gone = gone.context("it was added there, but it is still in Ideas too")?;
+        Ok(vec![gone, there])
+    }
+
+    fn write_in_profile(
+        &self,
+        project: &str,
+        sort: Sort,
+        to: Named,
+        change: &profiles::Change,
+    ) -> Result<Written> {
+        let (id, new) = match to {
+            Named::Known(id) => (id, false),
+            Named::New(name) => (self.new_profile(project, sort, &name, "")?.0, true),
+        };
+        let (back, known) = self.edit_profile(sort, &id, change)?;
+        Ok(Written {
+            kind: sort.folder(),
+            id,
+            back: (!new).then_some(back),
+            known: Some(known),
+        })
+    }
+
+    fn add_to_thread(&self, id: String, text: &str) -> Result<Written> {
+        let _lock = self.lock();
+        let (name, current) = self.text_of("threads", &id)?;
+        let raw = current.replace("\r\n", "\n");
+        let notes = threads::read(threads::facts(&raw))?.notes;
+        let notes = format!("{}\n\n{text}", notes.trim());
+        let next = profiles::set_fact(&raw, "notes", Some(&notes.trim().into()))?;
+        let next = same_line_ends(&current, &next);
+        self.write_text("threads", &name, &current, &next)?;
+        Ok(Written {
+            kind: "threads",
+            id,
+            back: Some(current),
+            known: Some(next),
+        })
+    }
+
+    fn scene_from(&self, project: &str, order: Order, title: &str, text: &str) -> Result<Written> {
+        let id = self.add_scene(project, order, UNPLACED, None, title, "INT.")?;
+        let _lock = self.lock();
+        let raw = self.read_raw(&id)?;
+        let (front, body) = split_file(&raw);
+        let mut scene = blocks::parse(body, blocks::From::File);
+        let lines = text.lines().filter(|line| !line.trim().is_empty());
+        scene.blocks.extend(lines.map(|line| Block {
+            kind: Kind::Action,
+            text: line.trim().into(),
+            source: None,
+        }));
+        let next = format!("{front}{}", blocks::write(&scene.blocks, &scene.tail));
+        replace_file(&self.file(&id), &next)?;
+        Ok(Written {
+            kind: "scenes",
+            id,
+            back: None,
+            known: Some(next),
+        })
     }
 
     /// Makes a change to a profile. Returns its file before and after.
@@ -945,19 +1165,27 @@ impl Library {
         character: Option<&str>,
         moment: Moment,
     ) -> Result<()> {
-        let _lock = self.lock();
-        let raw = threads::create(project, title, character);
+        let raw = threads::create(project, title, "", character);
         let raw = threads::edit(&raw, &Change::Add(moment))?;
+        self.create_thread(project, title, &raw)?;
+        Ok(())
+    }
+
+    /// Makes the file of a thread and returns its id.
+    fn create_thread(&self, project: &str, title: &str, raw: &str) -> Result<String> {
+        let _lock = self.lock();
         let folder = self.place("threads", project);
         fs::create_dir_all(&folder)?;
-        let path = folder.join(format!("{}.md", slug(title)));
+        let name = slug(title);
+        let path = folder.join(format!("{name}.md"));
         let mut file = match fs::File::create_new(path) {
             Err(error) if error.kind() == ErrorKind::AlreadyExists => {
                 anyhow::bail!("there is a thread with this name already")
             }
             file => file?,
         };
-        Ok(file.write_all(raw.as_bytes())?)
+        file.write_all(raw.as_bytes())?;
+        Ok(format!("{project}/{name}"))
     }
 
     /// The name and the text of the file of a thread or a profile.
@@ -1199,11 +1427,21 @@ pub mod tests {
         );
         assert!(
             library
-                .put_back("threads", "show/doubt-fear", &before, Some(&after))
+                .put_back(&written(
+                    "threads",
+                    "show/doubt-fear",
+                    &before,
+                    Some(&after)
+                ))
                 .is_err()
         );
         library
-            .put_back("threads", "show/doubt-fear", &after, Some(&before))
+            .put_back(&written(
+                "threads",
+                "show/doubt-fear",
+                &after,
+                Some(&before),
+            ))
             .unwrap();
         assert_eq!(library.notes("show").threads, threads);
     }
@@ -1230,11 +1468,11 @@ pub mod tests {
         );
         assert!(
             library
-                .put_back("characters", &id, &back, Some(&known))
+                .put_back(&written("characters", &id, &back, Some(&known)))
                 .is_err()
         );
         library
-            .put_back("characters", &id, &known, Some(&back))
+            .put_back(&written("characters", &id, &known, Some(&back)))
             .unwrap();
         assert_eq!(fs::read_to_string(&path).unwrap(), first);
 
@@ -1267,13 +1505,143 @@ pub mod tests {
         let now = fs::read_to_string(&path).unwrap();
         assert!(now.ends_with("From the phone.\n"));
 
-        library.put_back("characters", &id, &now, None).unwrap();
+        library
+            .put_back(&written("characters", &id, &now, None))
+            .unwrap();
         assert!(!path.exists());
         assert!(
             root.0
                 .join(".backups/deleted/show/characters/vince-lou.md")
                 .exists()
         );
+    }
+
+    fn written(kind: &'static str, id: &str, known: &str, back: Option<&str>) -> [Written; 1] {
+        [Written {
+            kind,
+            id: id.into(),
+            back: back.map(str::to_string),
+            known: Some(known.into()),
+        }]
+    }
+
+    #[test]
+    fn an_idea_is_written_down_changed_and_deleted() {
+        let (root, library) = sample("idea");
+        let texts = || -> Vec<String> {
+            let ideas = library.notes("show").ideas.into_iter();
+            ideas.map(|idea| idea.text).collect()
+        };
+        library.new_idea("show", "  One.\r\n\r\nMore. \n").unwrap();
+        library.new_idea("show", "Two <b> {x}").unwrap();
+        assert_eq!(texts(), ["Two <b> {x}", "One.\n\nMore."]);
+        let two = library.notes("show").ideas[0].clone();
+        library.edit_idea(&two.id, "Two.").unwrap();
+        assert!(library.delete_idea(&two.id, &two.text).is_err());
+
+        // Another device's version is an idea of its own, unless it says the same
+        let folder = root.0.join("src/content/scripts/show/ideas");
+        let file = |end: &str| {
+            let name = two.id.replace("show/", "");
+            folder.join(format!(
+                "{name}.sync-conflict-20261230-07140{end}-ABCDEFG.md"
+            ))
+        };
+        fs::write(file("1"), "Two.\n").unwrap();
+        fs::write(file("2"), "Two, from the phone.\n").unwrap();
+        assert_eq!(texts().len(), 3);
+        let other = library.notes("show").ideas;
+        let other = other.iter().find(|idea| idea.text.contains("phone"));
+        let other = other.unwrap();
+        library.delete_idea(&other.id, &other.text).unwrap();
+        assert_eq!(texts(), ["Two.", "One.\n\nMore."]);
+
+        let gone = library.delete_idea(&two.id, "Two.").unwrap();
+        // The other device had it too, so it is seen again rather than lost
+        assert_eq!(texts(), ["Two.", "One.\n\nMore."]);
+        library.put_back(&[gone]).unwrap();
+        assert_eq!(texts(), ["Two.", "One.\n\nMore."]);
+    }
+
+    #[test]
+    fn an_idea_goes_where_it_belongs_and_comes_back() {
+        let (root, library) = sample("move-idea");
+        let read = |file: &str| {
+            let file = root.0.join("src/content/scripts/show").join(file);
+            fs::read_to_string(file).unwrap_or_default()
+        };
+        let sort = Sort::Character;
+        library.new_profile("show", sort, "Vince", "").unwrap();
+        let thread = "---\ntitle: \"Fear\"\nnotes: >\n  Old\n  words.\nscenes: []\n---\n\nText.\n";
+        fs::create_dir_all(root.0.join("src/content/scripts/show/threads")).unwrap();
+        let fear = root.0.join("src/content/scripts/show/threads/fear.md");
+        fs::write(&fear, thread).unwrap();
+        library
+            .new_idea("show", "He <sings>: \"no\".\n\nIn the bath.")
+            .unwrap();
+        let idea = library.notes("show").ideas[0].clone();
+        let known = |id: &str| Named::Known(id.into());
+        let new = |name: &str| Named::New(name.into());
+        let targets = [
+            (
+                Target::Note(sort, known("show/vince")),
+                "characters/vince.md",
+            ),
+            (Target::Quote(known("show/vince")), "characters/vince.md"),
+            (
+                Target::Note(sort, new("Aunt Lou")),
+                "characters/aunt-lou.md",
+            ),
+            (Target::Quote(new("Aunt Lou")), "characters/aunt-lou.md"),
+            (
+                Target::Note(Sort::Location, new("Bath")),
+                "locations/bath.md",
+            ),
+            (Target::Thread(known("show/fear")), "threads/fear.md"),
+            (Target::Thread(new("Baths")), "threads/baths.md"),
+            (Target::Scene("The bath".into()), "scenes/the-bath.mdx"),
+        ];
+        for (target, file) in targets {
+            let before = read(file);
+            let scenes = library.list("show").unwrap();
+            let done = library
+                .move_idea("show", &idea, target.clone(), order_of(&library))
+                .unwrap();
+            assert!(
+                read(file).contains("In the bath."),
+                "{target:?}: {}",
+                read(file)
+            );
+            let notes = library.notes("show");
+            assert!(notes.ideas.is_empty() && notes.problems.is_empty());
+            library.put_back(&done).unwrap();
+            assert_eq!(read(file), before);
+            assert_eq!(library.notes("show").ideas, std::slice::from_ref(&idea));
+            assert_eq!(library.list("show").unwrap(), scenes);
+        }
+
+        // What it says there
+        let to = Target::Thread(known("show/fear"));
+        let done = library.move_idea("show", &idea, to, Order::default());
+        let threads = library.notes("show").threads;
+        assert_eq!(threads[0].notes, format!("Old words.\n\n{}", idea.text));
+        assert!(read("threads/fear.md").ends_with("---\n\nText.\n"));
+        library.put_back(&done.unwrap()).unwrap();
+        let to = Target::Thread(new("Fear"));
+        let taken = library.move_idea("show", &idea, to, Order::default());
+        assert!(taken.is_err());
+        assert_eq!(library.notes("show").ideas, std::slice::from_ref(&idea));
+
+        // Not when it was written on since
+        let to = Target::Quote(known("show/vince"));
+        let done = library.move_idea("show", &idea, to, Order::default());
+        let change = profiles::Change::Other {
+            label: "Town".into(),
+            text: "Leeds".into(),
+        };
+        library.edit_profile(sort, "show/vince", &change).unwrap();
+        assert!(library.put_back(&done.unwrap()).is_err());
+        assert!(library.notes("show").ideas.is_empty());
     }
 
     #[test]

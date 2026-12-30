@@ -75,8 +75,8 @@
 [x] - script editor: forms keep what was typed when the app closes
 [x] - script editor: copies for a table read, with an actor's lines highlighted
 [x] - script editor: write scenes and episodes without a place, and place them later; the website knows them too
-[ ] - script editor: "Ideas" next to Characters: write anything down first, move it to a character, scene or thread later (Jon, 2026-12-30)
-[ ] - script editor: notes on a scene or a line that aren't in the script: long-press or right-click on the scene's title for the whole scene; select words and a Note button appears for a line; the title shows how many there are; notes never print (Jon said yes to this on 2026-12-30)
+[x] - script editor: "Ideas" next to Characters: write anything down first, move it to a character, a location, a thread or a new scene later (Jon, 2026-12-30)
+[ ] - script editor: notes on a scene or a line that aren't in the script: long-press or right-click on the scene's title for the whole scene; select words and a Note button appears for a line; the title shows how many there are; notes never print (Jon said yes to this on 2026-12-30). Then an idea can also move to a scene that is there already
 [ ] - script editor: tabs in the panel beside the page: a character's saved quotes, and everything they say in order (Jon, 2026-12-30)
 [ ] - script editor: search through the whole script, and replace a name everywhere (Jon, 2026-12-30)
 [x] - script editor: Android app

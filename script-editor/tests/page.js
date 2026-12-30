@@ -56,6 +56,15 @@ const press = (button, within) =>
     el.click();
   });
 
+/** Presses the button whose words start with this. */
+const pressStart = (start, within) =>
+  patiently(async () => {
+    const all = [...part(within).querySelectorAll("button")].filter(shown);
+    const el = only(all.filter((el) => name(el).startsWith(start)), `a button that starts with “${start}”`, all.map(name));
+    const done = await press(name(el), within);
+    if (done.error) throw new Error(done.error);
+  });
+
 /** The box under a label. */
 function box(label) {
   const all = [...document.querySelectorAll("label")].filter(shown);
@@ -75,11 +84,15 @@ const fill = (label, text) =>
   });
 
 const choose = (label, choice) =>
-  patiently(() => {
+  patiently(async () => {
     const el = reach(box(label));
     const all = [...el.options];
     el.value = only(all.filter((o) => tidy(o.text) === choice), `the choice “${choice}”`, all.map((o) => tidy(o.text))).value;
     for (const type of ["input", "change"]) el.dispatchEvent(new Event(type, { bubbles: true }));
+    // What the app shows after it has heard of it
+    await sleep(100);
+    const now = tidy(el.selectedOptions[0]?.text);
+    if (el.isConnected && now !== choice) throw new Error(`“${label}” went back to “${now}”`);
   });
 
 /** Puts a tick in a small box, or takes it away. */

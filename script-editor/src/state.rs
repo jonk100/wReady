@@ -13,8 +13,10 @@ use tokio::task::spawn_blocking;
 use tokio::time::{sleep, timeout};
 
 use crate::blocks::{self, Block, From, Kind, Source};
-use crate::files::{Episode, EpisodePlace, Library, NEW_SCENE, Order, Saved, SceneFile, UNPLACED};
-use crate::insight::{self, Insight, Moment, Notes, Parts, SceneLines};
+use crate::files::{
+    Episode, EpisodePlace, Library, NEW_SCENE, Order, Saved, SceneFile, Target, UNPLACED, Written,
+};
+use crate::insight::{self, Idea, Insight, Moment, Notes, Parts, SceneLines};
 use crate::pages::{self, Part};
 use crate::profiles::{self, Change as Addition, Profile, Sort};
 use crate::threads::Change;
@@ -164,13 +166,7 @@ pub struct Notice {
 #[derive(Clone, PartialEq)]
 pub enum Undo {
     Scenes(EarlierOrder),
-    /// The file of a thread or a profile as it was, if it was there, and as it was left.
-    File {
-        kind: &'static str,
-        id: String,
-        back: Option<String>,
-        known: String,
-    },
+    Files(Vec<Written>),
 }
 
 #[derive(Clone, PartialEq)]
@@ -214,17 +210,18 @@ pub enum Mark {
     New(String, Option<String>),
 }
 
-/// The characters and locations, opened beside the script or over it on a phone.
+/// The characters, locations and ideas, opened beside the script or over it on a phone.
 #[derive(Clone, PartialEq)]
 pub struct Shelf {
-    pub sort: Sort,
-    /// The profile that is open, or nothing for the list.
+    /// Which profiles, or nothing for the ideas.
+    pub sort: Option<Sort>,
+    /// The profile or the idea that is open, or nothing for the list.
     pub open: Option<String>,
     pub adding: Option<Adding>,
     pub done: Option<Done>,
 }
 
-/// What was just written in a profile.
+/// What was just written in a profile, or done with an idea.
 #[derive(Clone, PartialEq)]
 pub struct Done {
     pub text: String,
@@ -245,11 +242,25 @@ pub enum Adding {
     Detail(Option<String>),
     /// All the text of one section.
     Section(String),
+    /// A new idea. Its box is always in the list.
+    Idea,
+    /// Another text for an idea.
+    Rewrite,
+    Move(Goal),
+}
+
+/// The kinds of places an idea can go.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Goal {
+    Character,
+    Location,
+    Thread,
+    Scene,
 }
 impl Adding {
-    /// The start of the names of the drafts of this form, for a profile or for a new one in a
-    /// script. The parts end in a line break, which none of them has inside.
-    pub fn form(&self, sort: Sort, id: &str) -> String {
+    /// The start of the names of the drafts of this form, for a profile or an idea, or for a
+    /// new one in a script. The parts end in a line break, which none of them has inside.
+    pub fn form(&self, sort: Option<Sort>, id: &str) -> String {
         let form = match self {
             Adding::Profile(name) => format!("new\n{name}"),
             Adding::Quote => "quote".into(),
@@ -257,9 +268,17 @@ impl Adding {
             Adding::Relationship => "relationship".into(),
             Adding::Detail(_) => "detail".into(),
             Adding::Section(title) => format!("section\n{title}"),
+            Adding::Idea => "new".into(),
+            Adding::Rewrite => "text".into(),
+            Adding::Move(goal) => format!("move\n{goal:?}"),
         };
-        format!("{}\n{id}\n{form}\n", sort.folder())
+        format!("{}{form}\n", forms_of(sort, id))
     }
+}
+
+/// The start of the names of the drafts of every form for a profile or an idea.
+fn forms_of(sort: Option<Sort>, id: &str) -> String {
+    format!("{}\n{id}\n", sort.map_or("ideas", Sort::folder))
 }
 
 /// Words typed in forms that aren't added yet, by form and box, with the form that is open.
@@ -269,7 +288,7 @@ impl Adding {
 struct Drafts {
     texts: BTreeMap<String, String>,
     /// The script, and the form that is open in the shelf with its profile.
-    shelf: Option<(String, Sort, Option<String>, Adding)>,
+    shelf: Option<(String, Option<Sort>, Option<String>, Adding)>,
     /// The script, and the form about a thread.
     marking: Option<(String, Marking)>,
     /// Whether the panel with the threads is open over the script.
@@ -288,15 +307,19 @@ impl Drafts {
     /// The form that was open in the shelf, if something was typed in it.
     fn open_shelf(&self, open: &str, notes: &Notes) -> Option<Shelf> {
         let (project, sort, id, adding) = self.shelf.clone()?;
-        let there = match &id {
-            Some(id) => notes.profiles.iter().any(|p| p.sort == sort && p.id == *id),
-            None => matches!(adding, Adding::Profile(_)),
+        let there = match (&id, sort) {
+            (Some(id), None) => notes.ideas.iter().any(|idea| idea.id == *id),
+            (Some(id), sort) => {
+                let mut profiles = notes.profiles.iter();
+                profiles.any(|p| Some(p.sort) == sort && p.id == *id)
+            }
+            (None, _) => matches!(adding, Adding::Profile(_) | Adding::Idea),
         };
         let form = adding.form(sort, id.as_ref().unwrap_or(&project));
         (project == open && there && self.has(&form)).then_some(Shelf {
             sort,
             open: id,
-            adding: Some(adding),
+            adding: Some(adding).filter(|adding| *adding != Adding::Idea),
             done: None,
         })
     }
@@ -1454,18 +1477,16 @@ impl App {
     pub fn undo(self, undo: Undo) {
         match undo {
             Undo::Scenes(undo) => self.undo_order(undo),
-            Undo::File {
-                kind,
-                id,
-                back,
-                known,
-            } => run(async move {
+            Undo::Files(files) => run(async move {
                 let mut notice = self.notice;
                 notice.set(None);
-                self.change_notes(move |library, _| {
-                    library.put_back(kind, &id, &known, back.as_deref())
-                })
-                .await;
+                if files.iter().any(|file| file.kind == "scenes") {
+                    self.reorganise(move |library, _, _| library.put_back(&files))
+                        .await;
+                } else {
+                    self.change_notes(move |library, _| library.put_back(&files))
+                        .await;
+                }
             }),
         }
     }
@@ -1572,12 +1593,12 @@ impl App {
             let mut notice = self.notice;
             notice.set(Some(Notice {
                 text: format!("Removed from “{title}”."),
-                undo: Some(Undo::File {
+                undo: Some(Undo::Files(vec![Written {
                     kind: "threads",
                     id,
                     back: Some(back),
-                    known,
-                }),
+                    known: Some(known),
+                }])),
             }));
         });
     }
@@ -1591,21 +1612,20 @@ impl App {
         }
     }
 
-    /* ── Characters and locations ── */
+    /* ── Characters, locations and ideas ── */
 
-    /// Opens or closes the list of characters and locations.
-    pub fn list_profiles(self) {
-        let mut shelf = self.shelf;
-        let open = shelf.peek().is_some();
-        shelf.set((!open).then_some(Shelf {
-            sort: Sort::Character,
-            open: None,
-            adding: None,
-            done: None,
-        }));
+    /// Opens the shelf with the characters or the ideas in it, or closes it if they are.
+    pub fn list(self, sort: Option<Sort>) {
+        let now = self.shelf.peek().as_ref().map(|shelf| shelf.sort);
+        // The locations are opened with the same button as the characters
+        if now.is_some_and(|now| now.is_some() == sort.is_some()) {
+            self.close_shelf();
+        } else {
+            self.show_sort(sort);
+        }
     }
 
-    pub fn show_sort(self, sort: Sort) {
+    pub fn show_sort(self, sort: Option<Sort>) {
         self.shelf_top();
         let mut shelf = self.shelf;
         shelf.set(Some(Shelf {
@@ -1618,7 +1638,7 @@ impl App {
 
     /// Opens a character's profile, or the form for a new one if there is no file yet.
     pub fn open_character(self, name: &str, file: Option<String>) {
-        self.show_sort(Sort::Character);
+        self.show_sort(Some(Sort::Character));
         match file {
             Some(id) => self.open_profile(Some(id)),
             None => self.add(Some(Adding::Profile(profiles::as_name(name)))),
@@ -1630,6 +1650,7 @@ impl App {
         document::eval("document.querySelector('.shelf')?.scrollTo(0, 0)");
     }
 
+    /// Opens a profile or an idea, or goes back to the list.
     pub fn open_profile(self, id: Option<String>) {
         self.shelf_top();
         self.on_shelf(|shelf| {
@@ -1724,7 +1745,11 @@ impl App {
     fn write_drafts(self) {
         let project = self.project.peek().clone();
         let shelf = self.shelf.peek().clone();
-        let shelf = shelf.and_then(|shelf| Some((shelf.sort, shelf.open, shelf.adding?)));
+        let shelf = shelf.and_then(|shelf| {
+            let list = shelf.sort.is_none() && shelf.open.is_none();
+            let adding = shelf.adding.or(list.then_some(Adding::Idea))?;
+            Some((shelf.sort, shelf.open, adding))
+        });
         let marking = self.marking.peek().clone();
         let drafts = Drafts {
             texts: self.drafts.peek().clone(),
@@ -1768,12 +1793,12 @@ impl App {
                 shelf.done = (back != known).then_some(Done {
                     text,
                     section,
-                    undo: Undo::File {
+                    undo: Undo::Files(vec![Written {
                         kind: sort.folder(),
                         id,
                         back: Some(back),
-                        known,
-                    },
+                        known: Some(known),
+                    }]),
                 });
             });
         });
@@ -1794,18 +1819,90 @@ impl App {
                 shelf.done = Some(Done {
                     text: "Made.".into(),
                     section: None,
-                    undo: Undo::File {
+                    undo: Undo::Files(vec![Written {
                         kind: sort.folder(),
                         id,
                         back: None,
-                        known,
-                    },
+                        known: Some(known),
+                    }]),
                 });
             });
         });
     }
 
-    /// Takes back what was just written in a profile.
+    /* ── Changes to an idea ── */
+
+    /// Writes an idea down. `written` runs once it is in its file, to empty the box.
+    pub fn new_idea(self, text: String, form: String, written: impl FnOnce() + 'static) {
+        run(async move {
+            let done = self.change_notes(move |library, project| library.new_idea(project, &text));
+            if done.await.is_some() {
+                self.drop_drafts(&form);
+                self.on_shelf(|shelf| shelf.done = None);
+                written();
+            }
+        });
+    }
+
+    pub fn edit_idea(self, id: String, text: String, form: String) {
+        run(async move {
+            let done = self.change_notes(move |library, _| library.edit_idea(&id, &text));
+            if done.await.is_some() {
+                self.drop_drafts(&form);
+                self.add(None);
+            }
+        });
+    }
+
+    pub fn delete_idea(self, idea: Idea) {
+        run(async move {
+            let own = idea.clone();
+            let done = self.change_notes(move |library, _| library.delete_idea(&own.id, &own.text));
+            if let Some(gone) = done.await {
+                self.idea_left(&idea.id, "Deleted.".into(), vec![gone]);
+            }
+        });
+    }
+
+    /// Moves an idea to where it belongs. `said` tells where that is.
+    pub fn move_idea(self, idea: Idea, target: Target, said: String) {
+        run(async move {
+            let id = idea.id.clone();
+            let done = if matches!(target, Target::Scene(_)) {
+                let work = move |library: &Library, project: &str, order| {
+                    library.move_idea(project, &idea, target, order)
+                };
+                self.reorganise(work).await
+            } else {
+                let work = move |library: &Library, project: &str| {
+                    library.move_idea(project, &idea, target, Order::default())
+                };
+                self.change_notes(work).await
+            };
+            if let Some(files) = done {
+                self.idea_left(&id, said, files);
+            }
+        });
+    }
+
+    /// Goes back to the list after an idea has gone from it.
+    fn idea_left(self, id: &str, text: String, files: Vec<Written>) {
+        self.drop_drafts(&forms_of(None, id));
+        self.on_shelf(|shelf| {
+            if shelf.sort.is_none() && shelf.open.as_deref() == Some(id) {
+                shelf.open = None;
+                shelf.adding = None;
+                shelf.done = Some(Done {
+                    text,
+                    section: None,
+                    undo: Undo::Files(files),
+                });
+            }
+        });
+        self.shelf_top();
+    }
+
+    /// Takes back what was just done in the shelf.
     pub fn undo_done(self, undo: Undo) {
         self.on_shelf(|shelf| shelf.done = None);
         self.undo(undo);

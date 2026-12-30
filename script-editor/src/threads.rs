@@ -97,13 +97,17 @@ pub fn edit(raw: &str, change: &Change) -> Result<String> {
 }
 
 /// The file of a new thread that touches no scenes yet.
-pub fn create(project: &str, title: &str, character: Option<&str>) -> String {
+pub fn create(project: &str, title: &str, description: &str, character: Option<&str>) -> String {
+    let description = match description {
+        "" => String::new(),
+        text => format!("description: {}\n", quoted(text)),
+    };
     let characters = match character {
         Some(id) => format!("characters:\n  - {}\n", quoted(id)),
         None => String::new(),
     };
     format!(
-        "---\ntitle: {}\nproject: {}\n{characters}scenes: []\n---\n",
+        "---\ntitle: {}\nproject: {}\n{description}{characters}scenes: []\n---\n",
         quoted(title),
         quoted(project)
     )
@@ -125,7 +129,7 @@ mod tests {
 
     #[test]
     fn a_thread_can_be_marked_changed_and_cleared() {
-        let empty = create("show", "A \"new\" thread: yes", Some("show/john"));
+        let empty = create("show", "A \"new\" thread: yes", "", Some("show/john"));
         let first = moment("show/a", Effect::Opens, "Why: \"this\" #1\\n");
         let second = moment("show/b", Effect::Advances, "");
         let one = edit(&empty, &Change::Add(first.clone())).unwrap();

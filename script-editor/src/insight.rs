@@ -53,6 +53,8 @@ pub struct Thread {
     #[serde(default)]
     payoff: String,
     #[serde(default)]
+    pub notes: String,
+    #[serde(default)]
     characters: Vec<String>,
     pub scenes: Vec<Moment>,
 }
@@ -112,13 +114,31 @@ impl Effect {
     }
 }
 
-/// The characters and threads of the project, and the files that couldn't be read.
+/// Something written down before it has a place anywhere.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Idea {
+    pub id: String,
+    pub text: String,
+}
+
+impl Idea {
+    /// The day it was written down, which its file is named after.
+    pub fn day(&self) -> Option<String> {
+        let name = self.id.rsplit('/').next()?;
+        let day: jiff::civil::Date = name.get(..10)?.parse().ok()?;
+        Some(day.strftime("%-d %B %Y").to_string())
+    }
+}
+
+/// The characters, threads and ideas of the project, and the files that couldn't be read.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Notes {
     pub people: Vec<Person>,
     pub threads: Vec<Thread>,
     /// The profiles of the characters and the locations, by name.
     pub profiles: Vec<Profile>,
+    /// The newest first.
+    pub ideas: Vec<Idea>,
     pub problems: Vec<String>,
     /// Second versions of files, made when two devices changed the same one.
     pub spares: Vec<String>,
@@ -175,6 +195,7 @@ pub struct ThreadHere {
     pub title: String,
     pub description: String,
     pub payoff: String,
+    pub notes: String,
     pub effects: Vec<Effect>,
     /// What this scene does to it.
     pub moments: Vec<Moment>,
@@ -466,6 +487,7 @@ pub fn look(
             title: thread.title.clone(),
             description: thread.description.clone(),
             payoff: thread.payoff.clone(),
+            notes: thread.notes.clone(),
             effects,
             moments: now().cloned().collect(),
             before: touched.range(..here).next_back().copied().map(place),
@@ -582,6 +604,7 @@ mod tests {
         });
         let notes = Notes {
             profiles: Vec::new(),
+            ideas: Vec::new(),
             people: people(),
             threads: threads.to_vec(),
             problems: Vec::new(),

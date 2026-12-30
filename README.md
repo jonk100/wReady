@@ -48,6 +48,12 @@ Open **wReady Script** from the app menu. It opens where you left off, as one co
   - Everything can be undone right after with **Undo**. Only the lines that change are written.
   - A form keeps what was typed until you press its button (**Add**, **Save** or **Make it**) or **Cancel**, also when the app closes. If a form with words in it was open when the app closed, it is open again the next time. The form for a thread does the same. If a section changed in its file while you had unsaved words for it, the form shows what the file says now before you save. The words are kept on this device only, in `~/.local/state/wready-script/drafts` (on a phone, `wReady/.drafts`).
   - The first change to a profile each day keeps the earlier version in `.backups/characters/<date>/` or `.backups/locations/<date>/`. When two devices changed the same profile, it shows what only the other version has and asks which one to keep.
+- **Ideas**, next to **Characters**, is for anything that has no place yet. Write it down and press **Keep it**. The newest is at the top. Click an idea to edit or delete it, or to move it:
+  - to a character or a location, there already or new, as a note or as something the character says;
+  - to a thread: a new one, or the notes of one that is there, which are shown with the thread;
+  - to a new scene without a place, which starts with the words of the idea.
+
+  It leaves the list once it is written there, and **Undo** right after puts both back. Each idea is a small file in the script's `ideas` folder, named after the time. When two devices changed the same one, both versions are in the list. The website doesn't show ideas.
 - **PDF** (Ctrl+P) saves what is in view in Downloads and opens it: US Letter, a title page, page numbers, `(MORE)` and `(CONT'D)`, and `*italics*` and `**bold**`. The page count in the bar is the PDF's.
 - **Table read** saves copies of what is in view for people who read it aloud. Pick everyone one actor reads and press **Make this copy**: their speeches are highlighted, and their names are on the title page. **One for each character** makes a copy for everybody, in a folder in Downloads. Every copy has the same pages as the PDF of the script. Lines for two people at once, such as `BOB AND JIMMY`, are highlighted for both. Names count as one person when the character's profile lists them under "Name above their lines".
 - The first change to a scene each day keeps the earlier version in `.backups/scenes/<date>/`. Threads are kept the same way in `.backups/threads/<date>/`.
@@ -63,7 +69,7 @@ The code is in `script-editor/`: Rust with Dioxus, except the typing area in `sr
 
 The same app, laid out for a phone. It works on its own copy of the script, in the `wReady` folder of the phone's storage, so it needs no connection.
 
-- Tap the scene's name at the top for the list of scenes, the episodes, the script's title (which opens the list of scripts), **Save a PDF of what's in view** (in Downloads) and **Copies for a table read**. Tap **Threads** for what the desktop app has in its panel, and **Characters** for the profiles of characters and locations. The back button closes what is open.
+- Tap the scene's name at the top for the list of scenes, the episodes, the script's title (which opens the list of scripts), **Save a PDF of what's in view** (in Downloads) and **Copies for a table read**. Tap **Threads** for what the desktop app has in its panel, **Characters** for the profiles of characters and locations, and **Ideas** to write something down. The back button closes what is open.
 - While you type, the kinds of line, **Undo** and **Redo** are in a row above the keyboard.
 - It saves as you type and when you leave the app, half-filled forms included, and shows changes from elsewhere when you come back.
 - When a scene was changed on two devices before they could sync, Syncthing keeps both versions. The scene list says "two versions" and a banner above the scene lets you choose. The other one is kept in `.backups/versions/<date>/`. The desktop app does the same.
@@ -131,6 +137,7 @@ writty/
     │   │       ├── plots/      # Plot-level story structures
     │   │       ├── beats/      # Scene beat breakdowns
     │   │       ├── threads/    # What runs through several scenes, shown in wReady Script
+    │   │       ├── ideas/      # Ideas without a place yet, only for wReady Script
     │   │       └── cut-scenes/ # Scenes that were taken out of the script, kept in full
     │   ├── songs/              # Song entries with chord and structure data
     │   ├── chords/             # Individual chord voicings

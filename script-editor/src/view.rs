@@ -320,6 +320,8 @@ fn Bar() -> Element {
     let health = use_memo(move || app.health());
     let pages = use_memo(move || app.page_count());
     let kind = use_memo(move || app.at.read().as_ref().map(|at| at.kind));
+    // Whether there are profiles in the shelf, or ideas
+    let shelf = use_memo(move || app.shelf.read().as_ref().map(|shelf| shelf.sort.is_some()));
     let (health, status) = health();
     let state = match health {
         Health::Saved => "saved",
@@ -352,7 +354,8 @@ fn Bar() -> Element {
             span { class: "bar-pages", title: "Printed pages, without the title page", "{pages}" }
             button { r#type: "button", class: "bar-pdf", title: "Save a PDF in Downloads and open it (Ctrl+P)", onclick: move |_| app.pdf(), "PDF" }
             button { r#type: "button", class: "bar-pdf", title: "Save copies with an actor's lines highlighted", onclick: move |_| drawer.set(Some(Drawer::Copies)), "Table read" }
-            button { r#type: "button", class: "bar-people", aria_expanded: app.shelf.read().is_some(), onclick: move |_| app.list_profiles(), "Characters" }
+            button { r#type: "button", class: "bar-people", aria_expanded: shelf() == Some(true), onclick: move |_| app.list(Some(crate::profiles::Sort::Character)), "Characters" }
+            button { r#type: "button", class: "bar-people", title: "Write anything down and give it a place later", aria_expanded: shelf() == Some(false), onclick: move |_| app.list(None), "Ideas" }
             span { class: "bar-status", role: "status", "data-state": state, "{status}" }
             button { r#type: "button", class: "on-phone", onclick: move |_| drawer.set(Some(Drawer::Beside)), "Threads" }
         }
@@ -1139,17 +1142,17 @@ fn MarkForm(marking: Marking, speaker: Option<Speaker>, open: Vec<String>) -> El
                     "Thread"
                     select { name: "thread", onmounted: focus, onchange: move |event| { app.keep_draft(&thread_key, event.value(), ""); chosen.set(event.value()) },
                         option { value: "", "Choose one" }
-                        option { value: "new", selected: start == "new", "A new thread…" }
+                        option { value: "new", selected: new, "A new thread…" }
                         if !mine.is_empty() {
                             optgroup { label: "Open for {name}",
                                 for (id , title) in mine {
-                                    option { key: "{id}", value: "{id}", selected: start == id, "{title}" }
+                                    option { key: "{id}", value: "{id}", selected: chosen.read().as_str() == id, "{title}" }
                                 }
                             }
                         }
                         optgroup { label: "Threads",
                             for (id , title) in rest {
-                                option { key: "{id}", value: "{id}", selected: start == id, "{title}" }
+                                option { key: "{id}", value: "{id}", selected: chosen.read().as_str() == id, "{title}" }
                             }
                         }
                     }
@@ -1233,6 +1236,12 @@ fn ThreadNote(thread: ThreadHere, scene: String) -> Element {
                 p {
                     strong { "Payoff" }
                     ": {thread.payoff}"
+                }
+            }
+            if !thread.notes.is_empty() {
+                p {
+                    strong { "Notes" }
+                    ": {thread.notes}"
                 }
             }
         }
