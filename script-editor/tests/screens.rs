@@ -220,6 +220,15 @@ impl App {
     fn file(&self, file: &str) -> String {
         fs::read_to_string(self.path(file)).unwrap_or_default()
     }
+    /// Waits until there are this many notes on scenes.
+    #[track_caller]
+    fn saved_notes(&self, count: usize) {
+        let end = Instant::now() + Duration::from_secs(6);
+        while written_down(self, "notes").len() != count {
+            assert!(Instant::now() < end, "{:?}", written_down(self, "notes"));
+            std::thread::sleep(Duration::from_millis(25));
+        }
+    }
     /// Waits until a file is as it should be. Saving takes a moment.
     #[track_caller]
     fn saved(&self, file: &str, right: impl Fn(&str) -> bool) {
@@ -441,7 +450,7 @@ fn every_form_of_a_profile_keeps_what_was_typed() {
     app.press_in(shelf, "Mia");
     app.press("Quote");
     app.fill("Something Mia says", "Not today.");
-    app.press("Note");
+    app.press_in("Characters, locations and ideas", "Note");
     app.fill("Note", "Hates boats.");
     app.press("Detail");
     app.choose("Detail", "Age");
@@ -454,7 +463,7 @@ fn every_form_of_a_profile_keeps_what_was_typed() {
     app.saved("cold-water/characters/mia.md", |text| {
         text.contains("act_2: 27")
     });
-    app.press("Note");
+    app.press_in("Characters, locations and ideas", "Note");
     assert_eq!(app.value("Note"), "Hates boats.");
     app.press("Cancel");
     app.press("Quote");
@@ -466,7 +475,7 @@ fn every_form_of_a_profile_keeps_what_was_typed() {
     app.press_in(shelf, "Mia");
     app.press("Quote");
     assert_eq!(app.value("Something Mia says"), "Not today.");
-    app.press("Note");
+    app.press_in("Characters, locations and ideas", "Note");
     assert_eq!(app.value("Note"), "");
 }
 
@@ -557,7 +566,7 @@ fn a_note_can_go_under_a_part_that_is_there() {
     // The name beside the page opens the profile too
     app.write("Shed", "");
     app.press_in("About this place in the script", "GARY");
-    app.press("Note");
+    app.press_in("Characters, locations and ideas", "Note");
     app.fill("Note", "And to be liked.");
     app.choose("Goes under", "Motivations");
     app.press("Add");
@@ -604,9 +613,9 @@ fn a_location_takes_any_fact() {
     });
 }
 
-/// The files with ideas, with what they say.
-fn ideas(app: &App) -> Vec<(String, String)> {
-    let folder = fs::read_dir(app.path("cold-water/ideas"));
+/// The files with ideas or notes, with what they say.
+fn written_down(app: &App, kind: &str) -> Vec<(String, String)> {
+    let folder = fs::read_dir(app.path("cold-water").join(kind));
     let files = folder.into_iter().flatten().flatten().map(|file| {
         let name = file.file_name().into_string().unwrap();
         let text = fs::read_to_string(file.path()).unwrap_or_default();
@@ -632,7 +641,7 @@ fn an_idea_finds_its_place(name: &str, size: &str) {
     let day = "202"; // The day is under it
     app.sees(day);
     assert_eq!(app.value(label), "");
-    let all = ideas(&app);
+    let all = written_down(&app, "ideas");
     assert_eq!(all.len(), 1);
     assert_eq!(all[0].1, "The dog knows\n");
     let file = format!("cold-water/ideas/{}", all[0].0);
@@ -653,7 +662,7 @@ fn an_idea_finds_its_place(name: &str, size: &str) {
     app.press("Move it");
     app.sees("Moved to the quotes of Jimmy.");
     app.saved(JIMMY, |text| text.contains("- \"The dog knows it all\""));
-    assert!(ideas(&app).is_empty());
+    assert!(written_down(&app, "ideas").is_empty());
     app.press_in(SHELF, "Undo");
     app.saved(JIMMY, |text| text == before);
     app.saved(&file, |text| text == "The dog knows it all\n");
@@ -671,7 +680,8 @@ fn an_idea_finds_its_place(name: &str, size: &str) {
 
     // To a new scene
     open("The dog knows it all");
-    app.press_in("Move it to", "New scene");
+    app.press_in("Move it to", "Scene");
+    app.choose("Which scene", "A new scene without a place yet…");
     app.fill("Title of the scene (optional)", "The dog");
     app.press("Move it");
     app.sees("It is the unplaced scene “The dog” now.");
@@ -679,6 +689,19 @@ fn an_idea_finds_its_place(name: &str, size: &str) {
     app.saved(scene, |text| text.contains("a-The dog knows it all"));
     app.press_in(SHELF, "Undo");
     app.saved(scene, str::is_empty);
+
+    // To a scene that is there
+    open("The dog knows it all");
+    app.press_in("Move it to", "Scene");
+    app.choose("Which scene", "3. Yard");
+    app.press("Move it");
+    app.sees("It is a note on “3. Yard” now.");
+    let notes = written_down(&app, "notes");
+    assert_eq!(notes.len(), 1);
+    assert!(notes[0].1.contains("cold-water/episode-2/s3-yard"));
+    app.press_in(SHELF, "Undo");
+    app.saved(&file, |text| text == "The dog knows it all\n");
+    assert!(written_down(&app, "notes").is_empty());
     open("The dog knows it all");
     app.press_in(SHELF, "Delete");
     app.sees("Deleted.");
@@ -697,6 +720,112 @@ fn an_idea_is_written_down_and_moved() {
 #[test]
 fn an_idea_is_written_down_and_moved_on_a_phone() {
     an_idea_finds_its_place("idea-phone", PHONE);
+}
+
+fn a_note_stays_with_its_words(name: &str, size: &str) {
+    const SHELF: &str = "Notes on a scene";
+    const WHOLE: &str = "A note on the whole scene";
+    const THESE: &str = "A note on these words";
+    let mut app = App::start(name, size);
+    let before = app.file(SHED);
+    let open = |app: &App, start: &str| app.act("pressStart", json!([start, SHELF]));
+
+    // On the whole scene
+    app.act("hold", json!(["Shed"]));
+    app.press("Keep it");
+    app.sees("Write something first.");
+    app.fill(WHOLE, "Too short?");
+    app.press("Keep it");
+    app.sees("202"); // The day is under it
+    assert_eq!(app.value(WHOLE), "");
+    app.press_in(SHELF, "Close");
+    app.press_in("Shed", "1 note");
+    app.sees("Too short?");
+    app.press_in(SHELF, "Close");
+
+    // On some words, also when the app ends halfway
+    app.act("pick", json!(["Shed", "ladder"]));
+    app.press("Note on these words");
+    app.fill(THESE, "Which one?");
+    app.ended_after("Which one?");
+    app.sees("ladder");
+    assert_eq!(app.value(THESE), "Which one?");
+    app.press("Keep it");
+    let coloured = |app: &App, words: &[&str]| app.act("noted", json!([words]));
+    app.sees("202");
+    coloured(&app, &["ladder"]);
+    app.press_in(SHELF, "Close");
+    app.press_in("Shed", "2 notes");
+
+    // Over two lines, from the end of one
+    app.press_in(SHELF, "Close");
+    app.act("pick", json!(["Shed", "is dark.", "JIMMY"]));
+    app.press("Note on these words");
+    app.press("Make it about the whole scene");
+    assert_eq!(app.value(WHOLE), "");
+    app.press_in(SHELF, "Close");
+    app.act("pick", json!(["Shed", "is dark.", "JIMMY"]));
+    app.press("Note on these words");
+    app.fill(THESE, "Slower.");
+    app.press("Keep it");
+    app.saved_notes(3);
+    coloured(&app, &["ladder", "is dark.JIMMY"]);
+
+    // The script itself knows nothing of it
+    assert_eq!(app.file(SHED), before);
+
+    // The words can move, and go
+    open(&app, "ladder");
+    app.press("Show it in the script");
+    if size == PHONE {
+        app.gone("Which one?");
+    } else {
+        app.act("after", json!(["Where is the "]));
+        app.act("type", json!(["old "]));
+        app.saved(SHED, |text| text.contains("Where is the old ladder?"));
+        coloured(&app, &["ladder", "is dark.JIMMY"]);
+        app.press_in(SHELF, "‹ Notes");
+        app.press_in(SHELF, "Close");
+        app.act("pick", json!(["Shed", "ladder"]));
+        app.act("type", json!(["rope"]));
+        app.saved(SHED, |text| text.contains("Where is the old rope?"));
+        coloured(&app, &["is dark.JIMMY"]);
+        app.press_in("Shed", "3 notes");
+        app.sees("These words aren't in the scene any more.");
+        app.press_in(SHELF, "Close");
+    }
+
+    // Another text, away, and back
+    app.press_in("Shed", "3 notes");
+    open(&app, "Too short?");
+    app.press("Edit");
+    app.fill("Your note. Empty it to delete it.", "Long enough.");
+    app.press("Save");
+    app.sees("Long enough.");
+    app.press_in(SHELF, "Delete");
+    app.sees("Deleted.");
+    app.saved_notes(2);
+    app.press_in(SHELF, "Undo");
+    app.saved_notes(3);
+    app.sees("Long enough.");
+    app.press_in(SHELF, "Close");
+
+    // With its scene
+    app.press_in("Shed", "Delete");
+    app.sees("Undo also brings back the notes on it.");
+    app.press("Undo");
+    app.press_in("Shed", "3 notes");
+    app.sees("Long enough.");
+}
+
+#[test]
+fn a_note_is_written_on_a_scene_and_on_words() {
+    a_note_stays_with_its_words("scene-note", COMPUTER);
+}
+
+#[test]
+fn a_note_is_written_on_a_scene_and_on_words_on_a_phone() {
+    a_note_stays_with_its_words("scene-note-phone", PHONE);
 }
 
 #[test]
@@ -977,7 +1106,7 @@ fn everything_can_be_reached_on_a_phone() {
     app.press("Threads");
     app.press_in("About this place in the script", "JIMMY");
     for (button, last) in [("Quote", "Add"), ("Detail", "Save"), ("Note", "Add")] {
-        app.press(button);
+        app.press_in("Characters, locations and ideas", button);
         app.press(last);
     }
     app.fill("Note", "Afraid of dogs.");

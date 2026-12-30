@@ -136,3 +136,37 @@ const key = (key) =>
     const free = (document.activeElement ?? document.body).dispatchEvent(new KeyboardEvent("keydown", event));
     if (free && key === "Enter") document.execCommand("insertParagraph");
   });
+/** Selects words in a scene, as with the mouse or a finger. */
+const pick = (scene, first, last = first) =>
+  patiently(() => {
+    const el = part(scene).querySelector(".scene-text");
+    const at = (text, end) => {
+      const line = [...el.children].find((p) => p.textContent.includes(text));
+      if (!line) throw new Error(`“${text}” isn't in “${scene}”`);
+      const start = line.textContent.indexOf(text);
+      return [line.firstChild, end ? start + text.length : start];
+    };
+    const [from, to] = [at(first, false), at(last, true)];
+    el.focus();
+    getSelection().setBaseAndExtent(...from, ...to);
+  });
+/** Right-clicks on the title of a scene, or presses it long. */
+const hold = (scene) =>
+  patiently(() => {
+    const title = reach(part(scene).querySelector(".scene-title"));
+    const free = title.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
+    if (free) throw new Error("The menu of the browser would open too");
+  });
+/** Exactly these words are coloured because there is a note on them. */
+const noted = (words) =>
+  patiently(() => {
+    const now = [...CSS.highlights.get("noted")].map(String);
+    if (JSON.stringify(now.sort()) !== JSON.stringify(words.sort())) throw new Error(`What is coloured: ${now.join(" | ")}`);
+  });
+/** The cursor stands right after these words, with nothing selected. */
+const after = (words) =>
+  patiently(() => {
+    const { anchorNode, anchorOffset, isCollapsed } = getSelection();
+    const now = anchorNode?.textContent.slice(0, anchorOffset);
+    if (!isCollapsed || now !== words) throw new Error(`The cursor is after “${now}”`);
+  });

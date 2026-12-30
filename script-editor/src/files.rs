@@ -24,7 +24,7 @@ use crate::blocks::{
     self, Block, Kind, drop_field, field, heading_facts, put_field, quoted, set_field, split_file,
     sync_heading,
 };
-use crate::insight::{Idea, Moment, Notes, Person};
+use crate::insight::{Idea, Moment, Notes, Person, Spot};
 use crate::profiles::{self, Profile, Sort};
 use crate::threads::{self, Change};
 
@@ -188,11 +188,13 @@ pub enum Target {
     Quote(Named),
     /// The description of a new thread, or the notes of one that is there.
     Thread(Named),
-    /// The first words of a new scene without a place, with this title.
-    Scene(String),
+    /// A note on a scene, or the first words of a new one without a place.
+    Scene(Named),
 }
 
 const IDEAS: &str = "ideas";
+/// The notes on scenes.
+const NOTES: &str = "notes";
 
 /// The wReady folder. The lock makes each change read and write a file in one go, so a save
 /// and a renumbering of the same scene can't undo each other.
@@ -278,6 +280,28 @@ fn slug(title: &str) -> String {
 
 fn idea_file(text: &str) -> String {
     format!("{}\n", text.replace("\r\n", "\n").trim())
+}
+
+/// A note on a scene says in its frontmatter what it is about.
+fn note_file(scene: &str, spot: Option<&Spot>, text: &str) -> String {
+    let spot = spot.map_or(String::new(), |Spot { words, before }| {
+        format!("words: {}\nbefore: {}\n", quoted(words), quoted(before))
+    });
+    let text = idea_file(text);
+    format!("---\nscene: {}\n{spot}---\n\n{text}", quoted(scene))
+}
+
+/// Splits the file of an idea or a note into what it is about and its words.
+fn split_idea<'a>(kind: &str, raw: &'a str) -> (&'a str, &'a str) {
+    if kind == NOTES {
+        split_file(raw)
+    } else {
+        ("", raw)
+    }
+}
+
+fn kind_of(idea: &Idea) -> &'static str {
+    if idea.scene.is_some() { NOTES } else { IDEAS }
 }
 
 /// Whether an episode's title is more than its number.
@@ -833,7 +857,7 @@ impl Library {
         Ok(fs::rename(self.deleted(id), file)?)
     }
 
-    /// The characters, the threads and the ideas of a project.
+    /// The characters, the threads, the ideas and the notes of a project.
     pub fn notes(&self, project: &str) -> Notes {
         let mut notes = Notes::default();
         for sort in Sort::ALL {
@@ -872,7 +896,8 @@ impl Library {
                 Err(_) => notes.problems.push(shown("threads", &id)),
             }
         }
-        notes.ideas = self.ideas(project, &mut notes.problems);
+        notes.ideas = self.ideas(IDEAS, project, &mut notes.problems);
+        notes.on_scenes = self.ideas(NOTES, project, &mut notes.problems);
         notes
     }
 
@@ -917,42 +942,82 @@ impl Library {
         Ok(fs::rename(self.place(kind, name), kept)?)
     }
 
-    /// What was written down for a script, the newest first. A second version from another
-    /// device is an idea of its own, so nothing is lost.
-    fn ideas(&self, project: &str, problems: &mut Vec<String>) -> Vec<Idea> {
+    /// The ideas or the notes of a script, the newest first. A second version from another
+    /// device is one of its own, so nothing is lost.
+    fn ideas(&self, kind: &str, project: &str, problems: &mut Vec<String>) -> Vec<Idea> {
         let mut spares = Vec::new();
-        let mut found = self.texts(IDEAS, project, problems, &mut spares);
+        let mut found = self.texts(kind, project, problems, &mut spares);
         for spare in spares {
             let name = spare.rsplit('/').next().unwrap_or_default();
             let id = format!("{project}/{name}");
-            if let Ok((_, raw)) = self.text_of(IDEAS, &id)
+            if let Ok((_, raw)) = self.text_of(kind, &id)
                 && !found.iter().any(|(_, text)| text.trim() == raw.trim())
             {
                 found.push((id, raw.replace("\r\n", "\n")));
             }
         }
         found.sort();
-        let ideas = found.into_iter().rev().map(|(id, raw)| Idea {
-            id,
-            text: raw.trim().to_string(),
-        });
-        ideas.filter(|idea| !idea.text.is_empty()).collect()
+        let mut ideas = Vec::new();
+        for (id, raw) in found.into_iter().rev() {
+            let (front, text) = split_idea(kind, &raw);
+            let scene = field(front, "scene");
+            if kind == NOTES && scene.is_none() {
+                problems.push(shown(kind, &id));
+                continue;
+            }
+            let words = field(front, "words").filter(|words| !words.is_empty());
+            let spot = words.map(|words| Spot {
+                words,
+                before: field(front, "before").unwrap_or_default(),
+            });
+            let text = text.trim().to_string();
+            if !text.is_empty() {
+                ideas.push(Idea {
+                    id,
+                    text,
+                    scene,
+                    spot,
+                });
+            }
+        }
+        ideas
     }
 
-    /// Writes an idea down, in a file named after the time.
+    /// Writes an idea down.
     pub fn new_idea(&self, project: &str, text: &str) -> Result<()> {
+        self.create_dated(IDEAS, project, &idea_file(text))?;
+        Ok(())
+    }
+
+    /// Writes down a note on a scene, or on some words in it.
+    pub fn new_note(&self, scene: &str, spot: Option<&Spot>, text: &str) -> Result<Written> {
+        let project = scene.split('/').next().unwrap_or_default();
+        let raw = note_file(scene, spot, text);
+        Ok(Written {
+            kind: NOTES,
+            id: self.create_dated(NOTES, project, &raw)?,
+            back: None,
+            known: Some(raw),
+        })
+    }
+
+    /// Makes a file named after the time and returns its id.
+    fn create_dated(&self, kind: &str, project: &str, raw: &str) -> Result<String> {
         let _lock = self.lock();
         let time = jiff::ZonedDateTime::now()
             .strftime("%Y-%m-%d-%H%M%S")
             .to_string();
-        fs::create_dir_all(self.place(IDEAS, project))?;
+        fs::create_dir_all(self.place(kind, project))?;
         for extra in 1.. {
-            let name = match extra {
-                1 => format!("{project}/{time}.md"),
-                extra => format!("{project}/{time}-{extra}.md"),
+            let id = match extra {
+                1 => format!("{project}/{time}"),
+                extra => format!("{project}/{time}-{extra}"),
             };
-            match fs::File::create_new(self.place(IDEAS, &name)) {
-                Ok(mut file) => return Ok(file.write_all(idea_file(text).as_bytes())?),
+            match fs::File::create_new(self.place(kind, &format!("{id}.md"))) {
+                Ok(mut file) => {
+                    file.write_all(raw.as_bytes())?;
+                    return Ok(id);
+                }
                 Err(error) if error.kind() == ErrorKind::AlreadyExists => {}
                 Err(error) => return Err(error.into()),
             }
@@ -960,28 +1025,37 @@ impl Library {
         unreachable!("there is always another number")
     }
 
-    pub fn edit_idea(&self, id: &str, text: &str) -> Result<()> {
+    /// Gives an idea or a note another text.
+    pub fn edit_idea(&self, idea: &Idea, text: &str) -> Result<()> {
         let _lock = self.lock();
-        let (name, current) = self.text_of(IDEAS, id)?;
-        self.write_text(IDEAS, &name, &current, &idea_file(text))
+        let kind = kind_of(idea);
+        let (name, current) = self.text_of(kind, &idea.id)?;
+        let next = match &idea.scene {
+            Some(scene) => note_file(scene, idea.spot.as_ref(), text),
+            None => idea_file(text),
+        };
+        self.write_text(kind, &name, &current, &next)
     }
 
-    /// Takes an idea out of the list. `text` is what it said when that was decided.
-    pub fn delete_idea(&self, id: &str, text: &str) -> Result<Written> {
+    /// Takes an idea or a note out of the list, unless it says something else by now.
+    pub fn delete_idea(&self, idea: &Idea) -> Result<Written> {
         let _lock = self.lock();
-        let (name, current) = self.idea(id, text)?;
-        self.take_away(IDEAS, &name)?;
+        let (name, current) = self.unchanged(idea)?;
+        let kind = kind_of(idea);
+        self.take_away(kind, &name)?;
         Ok(Written {
-            kind: IDEAS,
-            id: id.into(),
+            kind,
+            id: idea.id.clone(),
             back: Some(current),
             known: None,
         })
     }
 
-    fn idea(&self, id: &str, text: &str) -> Result<(String, String)> {
-        let (name, current) = self.text_of(IDEAS, id)?;
-        let same = current.replace("\r\n", "\n").trim() == text;
+    fn unchanged(&self, idea: &Idea) -> Result<(String, String)> {
+        let kind = kind_of(idea);
+        let (name, current) = self.text_of(kind, &idea.id)?;
+        let raw = current.replace("\r\n", "\n");
+        let same = split_idea(kind, &raw).1.trim() == idea.text;
         anyhow::ensure!(same, "it was changed on another device in the meantime");
         Ok((name, current))
     }
@@ -995,7 +1069,7 @@ impl Library {
         target: Target,
         order: Order,
     ) -> Result<Vec<Written>> {
-        self.idea(&idea.id, &idea.text)?;
+        self.unchanged(idea)?;
         let text = idea.text.clone();
         let there = match target {
             Target::Note(sort, to) => {
@@ -1018,9 +1092,10 @@ impl Library {
                     known: Some(raw),
                 }
             }
-            Target::Scene(title) => self.scene_from(project, order, &title, &text)?,
+            Target::Scene(Named::Known(id)) => self.new_note(&id, None, &text)?,
+            Target::Scene(Named::New(title)) => self.scene_from(project, order, &title, &text)?,
         };
-        let gone = self.delete_idea(&idea.id, &idea.text);
+        let gone = self.delete_idea(idea);
         let gone = gone.context("it was added there, but it is still in Ideas too")?;
         Ok(vec![gone, there])
     }
@@ -1536,8 +1611,9 @@ pub mod tests {
         library.new_idea("show", "Two <b> {x}").unwrap();
         assert_eq!(texts(), ["Two <b> {x}", "One.\n\nMore."]);
         let two = library.notes("show").ideas[0].clone();
-        library.edit_idea(&two.id, "Two.").unwrap();
-        assert!(library.delete_idea(&two.id, &two.text).is_err());
+        library.edit_idea(&two, "Two.").unwrap();
+        assert!(library.delete_idea(&two).is_err());
+        let two = library.notes("show").ideas[0].clone();
 
         // Another device's version is an idea of its own, unless it says the same
         let folder = root.0.join("src/content/scripts/show/ideas");
@@ -1553,10 +1629,10 @@ pub mod tests {
         let other = library.notes("show").ideas;
         let other = other.iter().find(|idea| idea.text.contains("phone"));
         let other = other.unwrap();
-        library.delete_idea(&other.id, &other.text).unwrap();
+        library.delete_idea(other).unwrap();
         assert_eq!(texts(), ["Two.", "One.\n\nMore."]);
 
-        let gone = library.delete_idea(&two.id, "Two.").unwrap();
+        let gone = library.delete_idea(&two).unwrap();
         // The other device had it too, so it is seen again rather than lost
         assert_eq!(texts(), ["Two.", "One.\n\nMore."]);
         library.put_back(&[gone]).unwrap();
@@ -1599,7 +1675,7 @@ pub mod tests {
             ),
             (Target::Thread(known("show/fear")), "threads/fear.md"),
             (Target::Thread(new("Baths")), "threads/baths.md"),
-            (Target::Scene("The bath".into()), "scenes/the-bath.mdx"),
+            (Target::Scene(new("The bath")), "scenes/the-bath.mdx"),
         ];
         for (target, file) in targets {
             let before = read(file);
@@ -1619,6 +1695,17 @@ pub mod tests {
             assert_eq!(library.notes("show").ideas, std::slice::from_ref(&idea));
             assert_eq!(library.list("show").unwrap(), scenes);
         }
+
+        // In a scene that is there already it is a note
+        let shed = "show/episode-1/s1-shed";
+        let to = Target::Scene(known(shed));
+        let done = library.move_idea("show", &idea, to, Order::default());
+        let notes = library.notes("show");
+        assert!(notes.ideas.is_empty());
+        assert_eq!(notes.on_scenes[0].text, idea.text);
+        assert_eq!(notes.on_scenes[0].scene.as_deref(), Some(shed));
+        library.put_back(&done.unwrap()).unwrap();
+        assert!(library.notes("show").on_scenes.is_empty());
 
         // What it says there
         let to = Target::Thread(known("show/fear"));
@@ -1642,6 +1729,49 @@ pub mod tests {
         library.edit_profile(sort, "show/vince", &change).unwrap();
         assert!(library.put_back(&done.unwrap()).is_err());
         assert!(library.notes("show").ideas.is_empty());
+    }
+
+    #[test]
+    fn a_note_on_a_scene_stays_out_of_the_script() {
+        let (root, library) = sample("note");
+        let shed = "show/episode-1/s1-shed";
+        let before = library.read(shed).unwrap().raw;
+        let spot = Spot {
+            words: "He: \"no\"\n<two> 'lines'".into(),
+            before: "\\ and {then}\n".into(),
+        };
+        library.new_note(shed, None, "All of it.\r\n").unwrap();
+        let text = "---\nscene: not this\n---\nWhy?";
+        library.new_note(shed, Some(&spot), text).unwrap();
+        let notes = library.notes("show").on_scenes;
+        assert_eq!(notes.len(), 2);
+        assert_eq!(
+            (&notes[0].spot, notes[0].text.as_str()),
+            (&Some(spot), text)
+        );
+        assert_eq!(
+            (&notes[1].spot, notes[1].text.as_str()),
+            (&None, "All of it.")
+        );
+        assert!(notes.iter().all(|note| note.scene.as_deref() == Some(shed)));
+        assert_eq!(library.read(shed).unwrap().raw, before);
+
+        // Another text is about the same words
+        library.edit_idea(&notes[0], "Because.").unwrap();
+        assert!(library.delete_idea(&notes[0]).is_err());
+        let now = library.notes("show").on_scenes;
+        assert_eq!(now[0].text, "Because.");
+        assert_eq!(now[0].spot, notes[0].spot);
+        let gone = library.delete_idea(&now[0]).unwrap();
+        assert_eq!(library.notes("show").on_scenes, notes[1..]);
+        library.put_back(&[gone]).unwrap();
+        assert_eq!(library.notes("show").on_scenes, now);
+
+        // A file that doesn't say which scene it is about is reported
+        let stray = root.0.join("src/content/scripts/show/notes/stray.md");
+        fs::write(stray, "Hello\n").unwrap();
+        assert_eq!(library.notes("show").problems.len(), 1);
+        assert_eq!(library.notes("show").on_scenes, now);
     }
 
     #[test]

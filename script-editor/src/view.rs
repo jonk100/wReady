@@ -5,8 +5,9 @@ use dioxus::prelude::*;
 use crate::blocks::Kind;
 use crate::files::{Episode, EpisodePlace, UNPLACED};
 use crate::insight::{Effect, Moment, Place, Speaker, ThreadHere};
-use crate::shelf::{Kept, Profiles};
-use crate::state::{App, Drawer, Form, Health, Mark, Marking, Moving, Row, in_view};
+use crate::profiles::Sort;
+use crate::shelf::{Kept, Shelf};
+use crate::state::{App, Drawer, Form, Health, Mark, Marking, Moving, Row, Topic, in_view};
 
 const KINDS: [(Kind, &str, &str); 6] = [
     (Kind::Scene, "scene", "Scene"),
@@ -23,7 +24,7 @@ struct Outline(Memo<Vec<Row>>);
 
 impl Row {
     /// Its number and title. A scene without a place has only its title.
-    fn label(&self) -> String {
+    pub fn label(&self) -> String {
         if self.episode == UNPLACED {
             return self.title.clone();
         }
@@ -107,6 +108,7 @@ fn Editor(app: Same) -> Element {
     use_future(move || app.listen());
     use_hook(|| crate::window::prepare(app));
     use_effect(move || app.remember_forms());
+    use_effect(move || app.show_spots());
     rsx! {
         Bar {}
         Scripts {}
@@ -114,7 +116,7 @@ fn Editor(app: Same) -> Element {
         SceneList {}
         Script {}
         Beside {}
-        Profiles {}
+        Shelf {}
         Message {}
     }
 }
@@ -320,8 +322,9 @@ fn Bar() -> Element {
     let health = use_memo(move || app.health());
     let pages = use_memo(move || app.page_count());
     let kind = use_memo(move || app.at.read().as_ref().map(|at| at.kind));
-    // Whether there are profiles in the shelf, or ideas
-    let shelf = use_memo(move || app.shelf.read().as_ref().map(|shelf| shelf.sort.is_some()));
+    let shelf = use_memo(move || app.shelf.read().as_ref().map(|shelf| shelf.topic.clone()));
+    let people = matches!(*shelf.read(), Some(Topic::Profiles(_)));
+    let ideas = *shelf.read() == Some(Topic::Ideas);
     let (health, status) = health();
     let state = match health {
         Health::Saved => "saved",
@@ -354,8 +357,8 @@ fn Bar() -> Element {
             span { class: "bar-pages", title: "Printed pages, without the title page", "{pages}" }
             button { r#type: "button", class: "bar-pdf", title: "Save a PDF in Downloads and open it (Ctrl+P)", onclick: move |_| app.pdf(), "PDF" }
             button { r#type: "button", class: "bar-pdf", title: "Save copies with an actor's lines highlighted", onclick: move |_| drawer.set(Some(Drawer::Copies)), "Table read" }
-            button { r#type: "button", class: "bar-people", aria_expanded: shelf() == Some(true), onclick: move |_| app.list(Some(crate::profiles::Sort::Character)), "Characters" }
-            button { r#type: "button", class: "bar-people", title: "Write anything down and give it a place later", aria_expanded: shelf() == Some(false), onclick: move |_| app.list(None), "Ideas" }
+            button { r#type: "button", class: "bar-people", aria_expanded: people, onclick: move |_| app.list(Topic::Profiles(Sort::Character)), "Characters" }
+            button { r#type: "button", class: "bar-people", title: "Write anything down and give it a place later", aria_expanded: ideas, onclick: move |_| app.list(Topic::Ideas), "Ideas" }
             span { class: "bar-status", role: "status", "data-state": state, "{status}" }
             button { r#type: "button", class: "on-phone", onclick: move |_| drawer.set(Some(Drawer::Beside)), "Threads" }
         }
@@ -418,8 +421,18 @@ fn SceneLink(row: Row) -> Element {
                 if row.spare || row.conflict {
                     strong { " · two versions" }
                 }
+                if row.notes > 0 {
+                    small { " · {how_many(row.notes)}" }
+                }
             }
         }
+    }
+}
+
+fn how_many(notes: usize) -> String {
+    match notes {
+        1 => "1 note".into(),
+        notes => format!("{notes} notes"),
     }
 }
 
@@ -762,11 +775,21 @@ fn SceneLabel(row: Row, renaming: bool) -> Element {
     if renaming {
         return rsx! { Rename { row } };
     }
-    let [to_rename, to_move, to_add, to_delete] = [(); 4].map(|()| row.id.clone());
+    let [to_note, to_rename, to_move, to_add, to_delete] = [(); 5].map(|()| row.id.clone());
+    let to_read = row.id.clone();
     rsx! {
         div { class: "scene-label",
-            span { "{row.label()}" }
+            div {
+                // The typing area hears the right-click or the long press on it
+                span { class: "scene-title", "data-title": "{row.id}", title: "Right-click for a note on this scene", "{row.label()}" }
+                if row.notes > 0 {
+                    button { r#type: "button", class: "scene-notes", title: "Read them, or write another one", onclick: move |_| app.open_notes(to_read.clone(), None), "{how_many(row.notes)}" }
+                }
+            }
             div { class: "scene-actions",
+                if row.notes == 0 {
+                    button { r#type: "button", onclick: move |_| app.open_notes(to_note.clone(), None), "Note" }
+                }
                 button { r#type: "button", onclick: move |_| form.set(Some(Form::Rename(to_rename.clone()))), "Rename" }
                 button { r#type: "button", onclick: move |_| moving.set(Some(Moving::Scene(to_move.clone()))), "Move" }
                 button { r#type: "button", onclick: move |_| form.set(Some(Form::AddAfter(to_add.clone()))), "Add scene after" }

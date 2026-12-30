@@ -1,6 +1,7 @@
 //! What the window knows, and everything it can do with it.
 
 use std::collections::BTreeMap;
+use std::mem::discriminant;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -14,9 +15,10 @@ use tokio::time::{sleep, timeout};
 
 use crate::blocks::{self, Block, From, Kind, Source};
 use crate::files::{
-    Episode, EpisodePlace, Library, NEW_SCENE, Order, Saved, SceneFile, Target, UNPLACED, Written,
+    Episode, EpisodePlace, Library, NEW_SCENE, Named, Order, Saved, SceneFile, Target, UNPLACED,
+    Written,
 };
-use crate::insight::{self, Idea, Insight, Moment, Notes, Parts, SceneLines};
+use crate::insight::{self, Idea, Insight, Moment, Notes, Parts, SceneLines, Spot};
 use crate::pages::{self, Part};
 use crate::profiles::{self, Change as Addition, Profile, Sort};
 use crate::threads::Change;
@@ -44,6 +46,13 @@ enum FromPage {
         lines: Vec<Line>,
     },
     At(At),
+    /// Asks for the notes on a scene, to write one on these words or on all of it.
+    Note {
+        id: String,
+        spot: Option<Spot>,
+    },
+    /// The phone went to words that a note is about, which the shelf covers.
+    Uncover,
     Paste(String),
     Save,
     Pdf,
@@ -155,6 +164,8 @@ pub struct Row {
     pub conflict: bool,
     /// Another device has a different text for it.
     pub spare: bool,
+    /// How many notes there are on it.
+    pub notes: usize,
 }
 
 #[derive(Clone, PartialEq)]
@@ -210,12 +221,52 @@ pub enum Mark {
     New(String, Option<String>),
 }
 
-/// The characters, locations and ideas, opened beside the script or over it on a phone.
+/// What is on the shelf.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum Topic {
+    Profiles(Sort),
+    /// The notes on a scene.
+    Scene {
+        scene: String,
+    },
+    Ideas,
+}
+impl Topic {
+    /// Where an idea or a note is found.
+    pub fn of(idea: &Idea) -> Topic {
+        match idea.scene.clone() {
+            Some(scene) => Topic::Scene { scene },
+            None => Topic::Ideas,
+        }
+    }
+
+    fn folder(&self) -> &'static str {
+        match self {
+            Topic::Profiles(sort) => sort.folder(),
+            Topic::Scene { .. } => "notes",
+            Topic::Ideas => "ideas",
+        }
+    }
+
+    /// The start of the names of the drafts of the form for something new.
+    pub fn new_form(&self, project: &str) -> String {
+        let list = match self {
+            Topic::Scene { scene } => scene,
+            _ => project,
+        };
+        Adding::Idea.form(self, list)
+    }
+}
+
+/// The characters, the locations, the ideas or the notes on a scene, opened beside the script
+/// or over it on a phone.
 #[derive(Clone, PartialEq)]
 pub struct Shelf {
-    /// Which profiles, or nothing for the ideas.
-    pub sort: Option<Sort>,
-    /// The profile or the idea that is open, or nothing for the list.
+    pub topic: Topic,
+    /// The words that the new note on a scene is about.
+    pub spot: Option<Spot>,
+    /// The profile, the idea or the note that is open, or nothing for the list.
     pub open: Option<String>,
     pub adding: Option<Adding>,
     pub done: Option<Done>,
@@ -242,9 +293,9 @@ pub enum Adding {
     Detail(Option<String>),
     /// All the text of one section.
     Section(String),
-    /// A new idea. Its box is always in the list.
+    /// A new idea or note. Its box is always in the list.
     Idea,
-    /// Another text for an idea.
+    /// Another text for an idea or a note.
     Rewrite,
     Move(Goal),
 }
@@ -260,7 +311,7 @@ pub enum Goal {
 impl Adding {
     /// The start of the names of the drafts of this form, for a profile or an idea, or for a
     /// new one in a script. The parts end in a line break, which none of them has inside.
-    pub fn form(&self, sort: Option<Sort>, id: &str) -> String {
+    pub fn form(&self, topic: &Topic, id: &str) -> String {
         let form = match self {
             Adding::Profile(name) => format!("new\n{name}"),
             Adding::Quote => "quote".into(),
@@ -272,13 +323,13 @@ impl Adding {
             Adding::Rewrite => "text".into(),
             Adding::Move(goal) => format!("move\n{goal:?}"),
         };
-        format!("{}{form}\n", forms_of(sort, id))
+        format!("{}{form}\n", forms_of(topic, id))
     }
 }
 
-/// The start of the names of the drafts of every form for a profile or an idea.
-fn forms_of(sort: Option<Sort>, id: &str) -> String {
-    format!("{}\n{id}\n", sort.map_or("ideas", Sort::folder))
+/// The start of the names of the drafts of every form for a profile, an idea or a note.
+fn forms_of(topic: &Topic, id: &str) -> String {
+    format!("{}\n{id}\n", topic.folder())
 }
 
 /// Words typed in forms that aren't added yet, by form and box, with the form that is open.
@@ -288,7 +339,7 @@ fn forms_of(sort: Option<Sort>, id: &str) -> String {
 struct Drafts {
     texts: BTreeMap<String, String>,
     /// The script, and the form that is open in the shelf with its profile.
-    shelf: Option<(String, Option<Sort>, Option<String>, Adding)>,
+    shelf: Option<(String, Topic, Option<String>, Adding)>,
     /// The script, and the form about a thread.
     marking: Option<(String, Marking)>,
     /// Whether the panel with the threads is open over the script.
@@ -306,18 +357,22 @@ impl Drafts {
 
     /// The form that was open in the shelf, if something was typed in it.
     fn open_shelf(&self, open: &str, notes: &Notes) -> Option<Shelf> {
-        let (project, sort, id, adding) = self.shelf.clone()?;
-        let there = match (&id, sort) {
-            (Some(id), None) => notes.ideas.iter().any(|idea| idea.id == *id),
-            (Some(id), sort) => {
+        let (project, topic, id, adding) = self.shelf.clone()?;
+        let there = match (&id, &topic) {
+            (Some(id), Topic::Profiles(sort)) => {
                 let mut profiles = notes.profiles.iter();
-                profiles.any(|p| Some(p.sort) == sort && p.id == *id)
+                profiles.any(|p| p.sort == *sort && p.id == *id)
             }
+            (Some(id), topic) => notes.written_down(topic).any(|idea| idea.id == *id),
             (None, _) => matches!(adding, Adding::Profile(_) | Adding::Idea),
         };
-        let form = adding.form(sort, id.as_ref().unwrap_or(&project));
+        let form = match &id {
+            None if adding == Adding::Idea => topic.new_form(&project),
+            id => adding.form(&topic, id.as_ref().unwrap_or(&project)),
+        };
         (project == open && there && self.has(&form)).then_some(Shelf {
-            sort,
+            spot: kept_spot(&self.texts, &form),
+            topic,
             open: id,
             adding: Some(adding).filter(|adding| *adding != Adding::Idea),
             done: None,
@@ -328,6 +383,23 @@ impl Drafts {
         let (project, marking) = self.marking.clone()?;
         (project == open && self.has(&marking.form())).then_some(marking)
     }
+}
+
+impl Notes {
+    /// The ideas, or the notes on a scene.
+    pub fn written_down<'a>(&'a self, topic: &'a Topic) -> impl Iterator<Item = &'a Idea> {
+        let all = match topic {
+            Topic::Profiles(_) => &[],
+            Topic::Scene { .. } => self.on_scenes.as_slice(),
+            Topic::Ideas => self.ideas.as_slice(),
+        };
+        all.iter().filter(move |idea| Topic::of(idea) == *topic)
+    }
+}
+
+/// The words that a note that isn't added yet is about.
+fn kept_spot(drafts: &BTreeMap<String, String>, form: &str) -> Option<Spot> {
+    serde_json::from_str(drafts.get(&format!("{form}spot"))?).ok()
 }
 
 /// What opens over the script. On a computer only the scripts and the
@@ -568,7 +640,11 @@ impl App {
     /* ── What the window shows ── */
 
     pub fn rows(self) -> Vec<Row> {
-        let scenes = self.scenes.read();
+        let (scenes, notes) = (self.scenes.read(), self.notes.read());
+        let on = |id: &String| {
+            let notes = notes.on_scenes.iter();
+            notes.filter(|note| note.scene.as_ref() == Some(id)).count()
+        };
         let rows = scenes.iter().map(|scene| Row {
             id: scene.file.id.clone(),
             title: scene.file.title.clone(),
@@ -576,6 +652,7 @@ impl App {
             episode: scene.file.episode.clone(),
             conflict: scene.conflict.is_some(),
             spare: scene.spare,
+            notes: on(&scene.file.id),
         });
         rows.collect()
     }
@@ -726,6 +803,8 @@ impl App {
                     self.remember_place();
                 }
             }
+            FromPage::Note { id, spot } => self.open_notes(id, spot),
+            FromPage::Uncover => self.close_shelf(),
             FromPage::Paste(text) => {
                 let lines: Vec<Line> = blocks::parse(&text, From::Paste)
                     .blocks
@@ -778,6 +857,7 @@ impl App {
         let order = self.order().scenes;
         let ids: Vec<String> = order.into_iter().map(|(id, _)| id).collect();
         self.load(&ids);
+        self.show_spots();
         let place = self.at.peek().clone();
         if let Some(place) = place {
             // Not with `go`: that would close the panel with a form that was left open
@@ -989,6 +1069,18 @@ impl App {
 
     /// Goes to a scene that may be in an episode that isn't in view.
     pub fn visit(self, id: &str) {
+        self.bring_in_view(id);
+        self.go(id);
+    }
+
+    /// Goes to the words that a note is about.
+    pub fn visit_spot(self, id: &str, spot: &Spot) {
+        self.bring_in_view(id);
+        self.close_drawer();
+        self.tell(json!({ "go": { "id": id, "spot": spot } }));
+    }
+
+    fn bring_in_view(self, id: &str) {
         let episode = self
             .scenes
             .peek()
@@ -1001,7 +1093,24 @@ impl App {
         if !in_view(&self.episodes.peek(), &self.view.peek(), &episode) {
             self.show(episode);
         }
-        self.go(id);
+    }
+
+    /// Tells the typing area which words have a note, to colour them.
+    pub fn show_spots(self) {
+        let notes = self.notes.read();
+        let spots = notes.on_scenes.iter().filter_map(|note| {
+            let spot = note.spot.as_ref()?;
+            Some(json!({ "id": note.scene, "words": spot.words, "before": spot.before }))
+        });
+        let spots: Vec<_> = spots.collect();
+        self.tell(json!({ "spots": spots }));
+    }
+
+    /// Whether a scene still has the words that a note is about.
+    pub fn has_spot(self, id: &str, spot: &Spot) -> bool {
+        let scenes = self.scenes.read();
+        let scene = scenes.iter().find(|scene| scene.file.id == id);
+        scene.is_some_and(|scene| spot.is_in(&scene.blocks))
     }
 
     /* ── Saving ── */
@@ -1469,7 +1578,21 @@ impl App {
                 1 => " One beat still belongs to it.".to_string(),
                 beats => format!(" {beats} beats still belong to it."),
             };
-            let text = format!("“{}” is deleted.{beats}", title.unwrap_or_default());
+            let topic = Topic::Scene { scene: id.clone() };
+            let notes = match self.notes.peek().written_down(&topic).count() {
+                0 => "",
+                1 => " Undo also brings back the note on it.",
+                _ => " Undo also brings back the notes on it.",
+            };
+            let text = format!("“{}” is deleted.{beats}{notes}", title.unwrap_or_default());
+            if self
+                .shelf
+                .peek()
+                .as_ref()
+                .is_some_and(|shelf| shelf.topic == topic)
+            {
+                self.close_shelf();
+            }
             self.say_with_undo(text, order, Some(Deleted::Scene(id)), earlier);
         });
     }
@@ -1612,24 +1735,48 @@ impl App {
         }
     }
 
-    /* ── Characters, locations and ideas ── */
+    /* ── Characters, locations, ideas and notes ── */
 
     /// Opens the shelf with the characters or the ideas in it, or closes it if they are.
-    pub fn list(self, sort: Option<Sort>) {
-        let now = self.shelf.peek().as_ref().map(|shelf| shelf.sort);
+    pub fn list(self, topic: Topic) {
+        let now = self.shelf.peek().as_ref().map(|shelf| shelf.topic.clone());
         // The locations are opened with the same button as the characters
-        if now.is_some_and(|now| now.is_some() == sort.is_some()) {
+        if now.is_some_and(|now| discriminant(&now) == discriminant(&topic)) {
             self.close_shelf();
         } else {
-            self.show_sort(sort);
+            self.show_topic(topic);
         }
     }
 
-    pub fn show_sort(self, sort: Option<Sort>) {
+    /// Opens the notes on a scene, with a box for a new one: on these words, or on all of it.
+    pub fn open_notes(self, scene: String, spot: Option<Spot>) {
+        let known = |known: &Scene| known.file.id == scene;
+        if !self.scenes.peek().iter().any(known) {
+            return;
+        }
+        let topic = Topic::Scene { scene };
+        let form = topic.new_form(&self.project.peek());
+        // A note that was started keeps its words, unless it is about others now
+        let started = self.draft(&format!("{form}text")).is_some();
+        let kept = kept_spot(&self.drafts.peek(), &form).filter(|_| started);
+        self.close_drawer();
+        self.show_topic(topic);
+        self.set_spot(&form, spot.or(kept));
+    }
+
+    /// Says which words the new note is about, or that it is about the whole scene.
+    pub fn set_spot(self, form: &str, spot: Option<Spot>) {
+        let text = spot.as_ref().map(|spot| json!(spot).to_string());
+        self.keep_draft(&format!("{form}spot"), text.unwrap_or_default(), "");
+        self.on_shelf(|shelf| shelf.spot = spot);
+    }
+
+    pub fn show_topic(self, topic: Topic) {
         self.shelf_top();
         let mut shelf = self.shelf;
         shelf.set(Some(Shelf {
-            sort,
+            topic,
+            spot: None,
             open: None,
             adding: None,
             done: None,
@@ -1638,7 +1785,7 @@ impl App {
 
     /// Opens a character's profile, or the form for a new one if there is no file yet.
     pub fn open_character(self, name: &str, file: Option<String>) {
-        self.show_sort(Some(Sort::Character));
+        self.show_topic(Topic::Profiles(Sort::Character));
         match file {
             Some(id) => self.open_profile(Some(id)),
             None => self.add(Some(Adding::Profile(profiles::as_name(name)))),
@@ -1650,7 +1797,7 @@ impl App {
         document::eval("document.querySelector('.shelf')?.scrollTo(0, 0)");
     }
 
-    /// Opens a profile or an idea, or goes back to the list.
+    /// Opens a profile, an idea or a note, or goes back to the list.
     pub fn open_profile(self, id: Option<String>) {
         self.shelf_top();
         self.on_shelf(|shelf| {
@@ -1746,14 +1893,15 @@ impl App {
         let project = self.project.peek().clone();
         let shelf = self.shelf.peek().clone();
         let shelf = shelf.and_then(|shelf| {
-            let list = shelf.sort.is_none() && shelf.open.is_none();
-            let adding = shelf.adding.or(list.then_some(Adding::Idea))?;
-            Some((shelf.sort, shelf.open, adding))
+            let profiles = matches!(shelf.topic, Topic::Profiles(_));
+            let box_in_list = !profiles && shelf.open.is_none();
+            let adding = shelf.adding.or(box_in_list.then_some(Adding::Idea))?;
+            Some((shelf.topic, shelf.open, adding))
         });
         let marking = self.marking.peek().clone();
         let drafts = Drafts {
             texts: self.drafts.peek().clone(),
-            shelf: shelf.map(|(sort, id, adding)| (project.clone(), sort, id, adding)),
+            shelf: shelf.map(|(topic, id, adding)| (project.clone(), topic, id, adding)),
             marking: marking.map(|marking| (project, marking)),
             beside: *self.drawer.peek() == Some(Drawer::Beside),
         };
@@ -1830,23 +1978,37 @@ impl App {
         });
     }
 
-    /* ── Changes to an idea ── */
+    /* ── Changes to an idea or a note ── */
 
-    /// Writes an idea down. `written` runs once it is in its file, to empty the box.
-    pub fn new_idea(self, text: String, form: String, written: impl FnOnce() + 'static) {
+    /// Writes an idea down, or a note on a scene. `written` runs once it is in its file, to
+    /// empty the box.
+    pub fn new_idea(
+        self,
+        scene: Option<String>,
+        spot: Option<Spot>,
+        text: String,
+        form: String,
+        written: impl FnOnce() + 'static,
+    ) {
         run(async move {
-            let done = self.change_notes(move |library, project| library.new_idea(project, &text));
+            let done = self.change_notes(move |library, project| match scene {
+                Some(scene) => library.new_note(&scene, spot.as_ref(), &text).map(|_| ()),
+                None => library.new_idea(project, &text),
+            });
             if done.await.is_some() {
                 self.drop_drafts(&form);
-                self.on_shelf(|shelf| shelf.done = None);
+                self.on_shelf(|shelf| {
+                    shelf.done = None;
+                    shelf.spot = None;
+                });
                 written();
             }
         });
     }
 
-    pub fn edit_idea(self, id: String, text: String, form: String) {
+    pub fn edit_idea(self, idea: Idea, text: String, form: String) {
         run(async move {
-            let done = self.change_notes(move |library, _| library.edit_idea(&id, &text));
+            let done = self.change_notes(move |library, _| library.edit_idea(&idea, &text));
             if done.await.is_some() {
                 self.drop_drafts(&form);
                 self.add(None);
@@ -1857,9 +2019,9 @@ impl App {
     pub fn delete_idea(self, idea: Idea) {
         run(async move {
             let own = idea.clone();
-            let done = self.change_notes(move |library, _| library.delete_idea(&own.id, &own.text));
+            let done = self.change_notes(move |library, _| library.delete_idea(&own));
             if let Some(gone) = done.await {
-                self.idea_left(&idea.id, "Deleted.".into(), vec![gone]);
+                self.idea_left(&idea, "Deleted.".into(), vec![gone]);
             }
         });
     }
@@ -1867,8 +2029,8 @@ impl App {
     /// Moves an idea to where it belongs. `said` tells where that is.
     pub fn move_idea(self, idea: Idea, target: Target, said: String) {
         run(async move {
-            let id = idea.id.clone();
-            let done = if matches!(target, Target::Scene(_)) {
+            let left = idea.clone();
+            let done = if matches!(target, Target::Scene(Named::New(_))) {
                 let work = move |library: &Library, project: &str, order| {
                     library.move_idea(project, &idea, target, order)
                 };
@@ -1880,16 +2042,17 @@ impl App {
                 self.change_notes(work).await
             };
             if let Some(files) = done {
-                self.idea_left(&id, said, files);
+                self.idea_left(&left, said, files);
             }
         });
     }
 
-    /// Goes back to the list after an idea has gone from it.
-    fn idea_left(self, id: &str, text: String, files: Vec<Written>) {
-        self.drop_drafts(&forms_of(None, id));
+    /// Goes back to the list after an idea or a note has gone from it.
+    fn idea_left(self, idea: &Idea, text: String, files: Vec<Written>) {
+        let topic = Topic::of(idea);
+        self.drop_drafts(&forms_of(&topic, &idea.id));
         self.on_shelf(|shelf| {
-            if shelf.sort.is_none() && shelf.open.as_deref() == Some(id) {
+            if shelf.topic == topic && shelf.open.as_ref() == Some(&idea.id) {
                 shelf.open = None;
                 shelf.adding = None;
                 shelf.done = Some(Done {
@@ -2032,4 +2195,27 @@ fn free_name(folder: &Path, name: &str, end: &str) -> PathBuf {
     }
     let mut numbered = (2..).map(|number| folder.join(format!("{name} ({number}){end}")));
     numbered.find(|path| !path.exists()).unwrap_or(first)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_form_that_an_earlier_version_left_open_still_opens() {
+        let read = |shelf: &str| {
+            let text = format!(r#"{{ "texts": {{ "a": "b" }}, "shelf": {shelf} }}"#);
+            let drafts: Drafts = serde_json::from_str(&text).unwrap();
+            drafts.shelf.map(|(_, topic, ..)| topic)
+        };
+        let ideas = read(r#"["show", null, null, "Idea"]"#);
+        assert_eq!(ideas, Some(Topic::Ideas));
+        let person = read(r#"["show", "Character", "show/bob", "Quote"]"#);
+        assert_eq!(person, Some(Topic::Profiles(Sort::Character)));
+        let scene = "show/s1-shed".to_string();
+        let topic = Topic::Scene { scene };
+        let own = json!(["show", topic, null, "Idea"]).to_string();
+        assert_eq!(read(&own), Some(topic));
+        assert_eq!(read("null"), None);
+    }
 }

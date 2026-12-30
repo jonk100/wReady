@@ -50,6 +50,7 @@ function draw(scene) {
     origin.set(p, line);
     return p;
   }));
+  mark(scene);
 }
 
 function read(scene) {
@@ -103,6 +104,118 @@ function select(scene, start, end = start) {
   scene.el.children[end.line]?.scrollIntoView({ block: "nearest" });
 }
 
+/* ── Notes ── */
+
+let spots = []; // the words with a note: { id, words, before }
+const marked = new Map(); // scene id -> the ranges of those words
+// Coloured without touching the lines, so it can't get into the script
+const highlight = globalThis.CSS?.highlights ? new Highlight() : null;
+if (highlight) CSS.highlights.set("noted", highlight);
+
+const flat = (scene) => scene.lines.map((line) => line.text).join("\n");
+
+/** Where the words of a note are now. Of several, the one with the same text before it. */
+function find(scene, { words, before }) {
+  const text = flat(scene).toLowerCase();
+  const [wanted, lead] = [words.toLowerCase(), before.toLowerCase()];
+  let best = -1;
+  let most = -1;
+  for (let at = text.indexOf(wanted); at >= 0; at = text.indexOf(wanted, at + 1)) {
+    let same = 0;
+    while (same < lead.length && lead[lead.length - 1 - same] === text[at - 1 - same]) same++;
+    if (same > most) [best, most] = [at, same];
+  }
+  if (best < 0) return null;
+  const point = (offset) => {
+    let line = 0;
+    while (offset > scene.lines[line].text.length) offset -= scene.lines[line++].text.length + 1;
+    return { line, offset };
+  };
+  return { start: point(best), end: point(best + words.length) };
+}
+
+function mark(scene) {
+  if (!highlight) return;
+  for (const range of marked.get(scene.id) ?? []) highlight.delete(range);
+  const found = spots.filter((spot) => spot.id === scene.id).map((spot) => find(scene, spot));
+  const ranges = found.filter(Boolean).map(({ start, end }) => {
+    const range = document.createRange();
+    range.setStart(...domPoint(scene, start));
+    range.setEnd(...domPoint(scene, end));
+    return range;
+  });
+  marked.set(scene.id, ranges);
+  for (const range of ranges) highlight.add(range);
+}
+
+/** The selected words, without the spaces around them. */
+function chosen() {
+  const scene = sceneOf(getSelection().anchorNode);
+  const range = scene && selected(scene);
+  if (!range) return null;
+  const text = flat(scene);
+  const place = ({ line, offset }) =>
+    scene.lines.slice(0, line).reduce((sum, { text }) => sum + text.length + 1, offset);
+  const [from, to] = [place(range.start), place(range.end)];
+  const words = text.slice(from, to);
+  const start = from + words.search(/\S|$/);
+  if (!words.trim()) return null;
+  return { id: scene.id, spot: { words: words.trim(), before: text.slice(Math.max(0, start - 40), start) } };
+}
+
+const noteButton = document.createElement("button");
+noteButton.type = "button";
+noteButton.className = "note-button";
+noteButton.textContent = "Note";
+noteButton.setAttribute("aria-label", "Note on these words");
+noteButton.hidden = true;
+document.body.append(noteButton);
+let pointing = false; // while the mouse is still selecting
+let offer = 0;
+
+/** Shows the button under the end of the selection once it stays the same for a moment. */
+function offerNote() {
+  clearTimeout(offer);
+  noteButton.hidden = true;
+  offer = setTimeout(() => {
+    const selection = getSelection();
+    if (pointing || selection.isCollapsed || !chosen()) return;
+    // Where the selection was drawn to is what is on the screen
+    const range = document.createRange();
+    range.setStart(selection.focusNode, selection.focusOffset);
+    const line = selection.focusNode.parentElement.closest("p") ?? selection.focusNode;
+    const box = range.getClientRects()[0] ?? line.getBoundingClientRect();
+    noteButton.hidden = false;
+    // Android has its own handles right under the words
+    const top = box.bottom + scrollY + (narrow.matches ? 32 : 6);
+    const left = Math.min(box.left, document.documentElement.clientWidth - noteButton.offsetWidth - 8);
+    Object.assign(noteButton.style, { top: `${top}px`, left: `${Math.max(8, left)}px` });
+  }, 150);
+}
+document.addEventListener("selectionchange", offerNote);
+document.addEventListener("pointerdown", () => { pointing = true; }, true);
+for (const type of ["pointerup", "pointercancel"]) {
+  document.addEventListener(type, () => {
+    pointing = false;
+    if (noteButton.hidden) offerNote();
+  }, true);
+}
+noteButton.addEventListener("mousedown", (event) => event.preventDefault()); // keeps the words selected
+noteButton.addEventListener("click", () => {
+  const note = chosen();
+  noteButton.hidden = true;
+  if (!note) return;
+  getSelection().collapseToEnd();
+  tell({ note });
+});
+// A right-click, or a long press on a phone
+document.addEventListener("contextmenu", (event) => {
+  const title = event.target.closest?.("[data-title]");
+  if (!title) return;
+  event.preventDefault();
+  tell({ note: { id: title.dataset.title, spot: null } });
+});
+
 const isCaret = ({ start, end }) => start.line === end.line && start.offset === end.offset;
 
 /* ── Changes ── */
@@ -118,6 +231,7 @@ function commit(scene, key = "") {
   typing = { key, at: now };
   redoStack.length = 0;
   changed(scene, lines);
+  mark(scene);
 }
 
 function remember(scene) {
@@ -507,18 +621,33 @@ while (true) {
   if (message.load) for (const { id, lines } of message.load) await load(id, lines);
   if (message.load) reading();
   if (message.insert) insert(message.insert);
+  if (message.spots) {
+    spots = message.spots;
+    for (const scene of scenes.values()) mark(scene);
+  }
   if (message.resume && last && !narrow.matches) {
     const scene = scenes.get(last.id);
     const fits = ({ line }) => line < scene.lines.length;
     if (scene && usable(scene) && fits(last.start) && fits(last.end)) select(scene, last.start, last.end);
   }
   if (message.go) {
-    const { id, end } = message.go;
+    const { id, end, spot } = message.go;
     await areaOf(id);
     // Wait for the window to show the right episode
     await new Promise((done) => setTimeout(done, 30));
     const scene = scenes.get(id);
     if (!scene || !usable(scene)) continue;
+    const place = spot && find(scene, spot);
+    if (place) {
+      if (narrow.matches) {
+        document.activeElement?.blur();
+        tell("uncover");
+        await new Promise((done) => setTimeout(done, 60));
+      } else select(scene, place.start); // no selection: the next letter would replace the words
+      scene.el.children[place.start.line].scrollIntoView({ block: "center" });
+      reading();
+      continue;
+    }
     const last = scene.lines.length - 1;
     if (narrow.matches && !end) {
       // Going somewhere is for reading: a cursor would bring up the keyboard

@@ -1,21 +1,23 @@
 //! The characters and locations of a script: the lists, a profile, and the small forms that
 //! add something to it. Ideas are next to them, until they are moved to where they belong.
+//! The notes on a scene open in the same place.
 
 use dioxus::prelude::*;
 
+use crate::files::UNPLACED;
 use crate::files::{NEW_SCENE, Named, Target};
-use crate::insight::Idea;
+use crate::insight::{Idea, Spot};
 use crate::profiles::{
     self, ACTS, Change, Detail, Input, NOTES, Piece, Profile, Section, Sort, Words,
 };
-use crate::state::{Adding, App, Done, Goal, Shelf};
+use crate::state::{Adding, App, Done, Goal, Row, Shelf as Open, Topic};
 use crate::view::{focus, show, typed};
 
 /// Profiles with less text than this are shown whole.
 const SHORT: usize = 1500;
 
 #[component]
-pub fn Profiles() -> Element {
+pub fn Shelf() -> Element {
     let app = use_context::<App>();
     let Some(shelf) = app.shelf.read().clone() else {
         return rsx! {};
@@ -25,30 +27,41 @@ pub fn Profiles() -> Element {
     let open = notes
         .profiles
         .iter()
-        .find(|p| Some(p.sort) == shelf.sort && Some(&p.id) == shelf.open.as_ref());
+        .find(|p| Topic::Profiles(p.sort) == shelf.topic && Some(&p.id) == shelf.open.as_ref());
     let idea = notes
-        .ideas
-        .iter()
-        .find(|idea| shelf.sort.is_none() && Some(&idea.id) == shelf.open.as_ref());
+        .written_down(&shelf.topic)
+        .find(|idea| Some(&idea.id) == shelf.open.as_ref());
     let one = open.is_some() || idea.is_some();
     let new = match &shelf.adding {
         Some(Adding::Profile(name)) if !one => Some(name.clone()),
         _ => None,
     };
     let inside = one || new.is_some();
-    let tabs = Sort::ALL.into_iter().map(Some).chain([None]);
+    let on_scene = matches!(shelf.topic, Topic::Scene { .. });
+    let tabs = Sort::ALL.into_iter().map(Topic::Profiles);
+    let tabs: Vec<Topic> = tabs.chain([Topic::Ideas]).collect();
+    let label = if on_scene {
+        "Notes on a scene"
+    } else {
+        "Characters, locations and ideas"
+    };
     rsx! {
-        aside { class: "shelf", "data-open": "true", aria_label: "Characters, locations and ideas",
+        aside { class: "shelf", "data-open": "true", aria_label: label,
             div { class: "shelf-top",
                 if inside {
-                    button { r#type: "button", onclick: move |_| app.shelf_back(), if one && shelf.adding.is_some() { "‹ Back" } else { "‹ {plural(shelf.sort)}" } }
+                    button { r#type: "button", onclick: move |_| app.shelf_back(), if one && shelf.adding.is_some() { "‹ Back" } else { "‹ {plural(&shelf.topic)}" } }
+                } else if on_scene {
+                    strong { "Notes" }
                 } else {
-                    for sort in tabs {
+                    for topic in tabs {
                         button {
                             r#type: "button",
-                            aria_pressed: sort == shelf.sort,
-                            onclick: move |_| app.show_sort(sort),
-                            "{plural(sort)}"
+                            aria_pressed: topic == shelf.topic,
+                            onclick: {
+                                let topic = topic.clone();
+                                move |_| app.show_topic(topic.clone())
+                            },
+                            "{plural(&topic)}"
                         }
                     }
                 }
@@ -58,21 +71,25 @@ pub fn Profiles() -> Element {
                 OneProfile { key: "{profile.id}", profile: profile.clone(), shelf: shelf.clone() }
             } else if let Some(idea) = idea {
                 OneIdea { key: "{idea.id}", idea: idea.clone(), adding: shelf.adding.clone() }
-            } else if let Some(sort) = shelf.sort {
+            } else if let Topic::Profiles(sort) = shelf.topic {
                 if let Some(name) = new {
                     NewProfile { sort, name }
                 } else {
                     List { key: "{sort.folder()}", sort }
                 }
             } else {
-                Ideas { done: shelf.done.clone() }
+                WrittenDown { key: "{shelf.topic:?}", shelf: shelf.clone() }
             }
         }
     }
 }
 
-fn plural(sort: Option<Sort>) -> &'static str {
-    sort.map_or("Ideas", Sort::plural)
+fn plural(topic: &Topic) -> &'static str {
+    match topic {
+        Topic::Profiles(sort) => sort.plural(),
+        Topic::Scene { .. } => "Notes",
+        Topic::Ideas => "Ideas",
+    }
 }
 
 #[component]
@@ -128,7 +145,7 @@ fn List(sort: Sort) -> Element {
 fn NewProfile(sort: Sort, name: String) -> Element {
     let app = use_context::<App>();
     let mut error = use_signal(String::new);
-    let form = Adding::Profile(name.clone()).form(Some(sort), &app.project.read());
+    let form = Adding::Profile(name.clone()).form(&Topic::Profiles(sort), &app.project.read());
     let drafts = form.clone();
     let notes = app.notes.read();
     // The folders the script sorts its profiles in, if it does
@@ -176,7 +193,7 @@ fn Wrong(error: String) -> Element {
 }
 
 #[component]
-fn OneProfile(profile: Profile, shelf: Shelf) -> Element {
+fn OneProfile(profile: Profile, shelf: Open) -> Element {
     let app = use_context::<App>();
     let adding = shelf.adding.clone();
     let is_detail = matches!(adding, Some(Adding::Detail(_)));
@@ -375,7 +392,7 @@ fn KeptChoice(
 
 /// The start of the names of the drafts of a form for a profile.
 fn form_name(profile: &Profile, form: &Adding) -> String {
-    form.form(Some(profile.sort), &profile.id)
+    form.form(&Topic::Profiles(profile.sort), &profile.id)
 }
 
 /// The buttons under a form. Cancelling forgets what was typed.
@@ -747,17 +764,44 @@ fn Rewrite(
     }
 }
 
-/* ── Ideas ── */
+/* ── Ideas and notes ── */
 
-/// The box to write anything down in, and what was written down before.
+/// The words that a note is about.
 #[component]
-fn Ideas(done: Option<Done>) -> Element {
+fn About(scene: String, spot: Spot) -> Element {
+    let app = use_context::<App>();
+    let there = app.has_spot(&scene, &spot);
+    rsx! {
+        span { class: "shelf-spot", "{spot.words}" }
+        if !there {
+            small { "These words aren't in the scene any more." }
+        }
+    }
+}
+
+/// The box to write an idea or a note in, and what was written down before.
+#[component]
+fn WrittenDown(shelf: Open) -> Element {
     let app = use_context::<App>();
     let mut error = use_signal(String::new);
     // Another box after each idea, because the words in it are the browser's
     let mut count = use_signal(|| 0);
-    let form = Adding::Idea.form(None, &app.project.read());
-    let own = form.clone();
+    let form = shelf.topic.new_form(&app.project.read());
+    let (own, whole) = (form.clone(), form.clone());
+    let scene = match &shelf.topic {
+        Topic::Scene { scene } => Some(scene.clone()),
+        _ => None,
+    };
+    let row = scene.as_ref().and_then(|scene| {
+        let rows = app.rows();
+        rows.into_iter().find(|row| row.id == *scene)
+    });
+    let (spot, about) = (shelf.spot.clone(), scene.clone().zip(shelf.spot.clone()));
+    let label = match (&scene, &spot) {
+        (None, _) => "Write anything down. Give it a place later.",
+        (_, None) => "A note on the whole scene",
+        _ => "A note on these words",
+    };
     let submit = move |event: Event<FormData>| {
         event.prevent_default();
         let text = typed(&event, "text");
@@ -765,24 +809,39 @@ fn Ideas(done: Option<Done>) -> Element {
             return error.set("Write something first.".into());
         }
         error.set(String::new());
-        app.new_idea(text, own.clone(), move || count += 1);
+        app.new_idea(scene.clone(), spot.clone(), text, own.clone(), move || {
+            count += 1
+        });
     };
     let notes = app.notes.read();
+    let done = shelf.done.clone();
     rsx! {
+        if let Some(row) = row {
+            h2 { class: "beside-name", "{row.label()}" }
+        }
         form { class: "mark-form", onsubmit: submit,
+            if let Some((scene, spot)) = about {
+                p { About { scene, spot } }
+            }
             for at in [count()] {
-                Kept { key: "{at}", form: form.clone(), name: "text", label: "Write anything down. Give it a place later.", long: true, first: true }
+                Kept { key: "{at}", form: form.clone(), name: "text", label, long: true, first: true }
             }
             Wrong { error: error() }
             div {
                 button { r#type: "submit", "Keep it" }
+                if shelf.spot.is_some() {
+                    button { r#type: "button", onclick: move |_| app.set_spot(&whole, None), "Make it about the whole scene" }
+                }
             }
         }
         if let Some(done) = done {
             Did { done }
         }
-        for idea in notes.ideas.iter().cloned() {
+        for idea in notes.written_down(&shelf.topic).cloned() {
             button { key: "{idea.id}", r#type: "button", class: "shelf-one shelf-idea", onclick: move |_| app.open_profile(Some(idea.id.clone())),
+                if let Some((scene, spot)) = idea.scene.clone().zip(idea.spot.clone()) {
+                    About { scene, spot }
+                }
                 span { class: "shelf-idea-text", "{idea.text}" }
                 if let Some(day) = idea.day() {
                     small { "{day}" }
@@ -796,50 +855,74 @@ const GOALS: [(Goal, &str); 4] = [
     (Goal::Character, "Character"),
     (Goal::Location, "Location"),
     (Goal::Thread, "Thread"),
-    (Goal::Scene, "New scene"),
+    (Goal::Scene, "Scene"),
 ];
 
 #[component]
 fn OneIdea(idea: Idea, adding: Option<Adding>) -> Element {
     let app = use_context::<App>();
     if adding == Some(Adding::Rewrite) {
-        let form = Adding::Rewrite.form(None, &idea.id);
+        let form = Adding::Rewrite.form(&Topic::of(&idea), &idea.id);
+        let label = match idea.scene {
+            Some(_) => "Your note. Empty it to delete it.",
+            None => "Your idea. Empty it to delete it.",
+        };
         let (own, text) = (form.clone(), idea.text.clone());
         let save = move |(_, now): (String, String)| {
             if now.trim().is_empty() {
                 app.delete_idea(idea.clone());
             } else {
-                app.edit_idea(idea.id.clone(), now, own.clone());
+                app.edit_idea(idea.clone(), now, own.clone());
             }
         };
         return rsx! {
-            Rewrite { form, label: "Your idea. Empty it to delete it.", text, onsave: save }
+            Rewrite { form, label, text, onsave: save }
         };
     }
     let gone = idea.clone();
+    let about = idea.scene.clone().zip(idea.spot.clone());
     rsx! {
+        if let Some((scene, spot)) = about {
+            p { About { scene: scene.clone(), spot: spot.clone() } }
+            if app.has_spot(&scene, &spot) {
+                button { r#type: "button", class: "shelf-edit", onclick: move |_| app.visit_spot(&scene, &spot), "Show it in the script" }
+            }
+        }
         p { class: "shelf-idea-text shelf-idea-whole", "{idea.text}" }
         button { r#type: "button", class: "shelf-edit", onclick: move |_| app.add(Some(Adding::Rewrite)), "Edit" }
         " "
         button { r#type: "button", class: "shelf-edit", onclick: move |_| app.delete_idea(gone.clone()), "Delete" }
-        h2 { "Move it to" }
-        div { class: "shelf-add", role: "group", aria_label: "Move it to",
-            for (goal , name) in GOALS {
-                button {
-                    key: "{name}",
-                    r#type: "button",
-                    aria_expanded: adding == Some(Adding::Move(goal)),
-                    onclick: {
-                        let open = adding == Some(Adding::Move(goal));
-                        move |_| app.add((!open).then_some(Adding::Move(goal)))
-                    },
-                    "{name}"
+        if idea.scene.is_none() {
+            h2 { "Move it to" }
+            div { class: "shelf-add", role: "group", aria_label: "Move it to",
+                for (goal , name) in GOALS {
+                    button {
+                        key: "{name}",
+                        r#type: "button",
+                        aria_expanded: adding == Some(Adding::Move(goal)),
+                        onclick: {
+                            let open = adding == Some(Adding::Move(goal));
+                            move |_| app.add((!open).then_some(Adding::Move(goal)))
+                        },
+                        "{name}"
+                    }
                 }
             }
+            if let Some(Adding::Move(goal)) = adding {
+                MoveForm { key: "{goal:?}", idea, goal }
+            }
         }
-        if let Some(Adding::Move(goal)) = adding {
-            MoveForm { key: "{goal:?}", idea, goal }
-        }
+    }
+}
+
+/// A scene in a list of all of them.
+fn scene_name(app: App, row: &Row) -> String {
+    let episodes = app.episodes.read();
+    let episode = episodes.iter().find(|episode| episode.id == row.episode);
+    match episode {
+        Some(episode) if episode.number.is_none() => format!("{}: {}", episode.name(), row.title),
+        _ if row.episode == UNPLACED => format!("Unplaced: {}", row.title),
+        _ => row.label(),
     }
 }
 
@@ -849,7 +932,7 @@ fn MoveForm(idea: Idea, goal: Goal) -> Element {
     const NEW: &str = "+new";
     let app = use_context::<App>();
     let mut error = use_signal(String::new);
-    let form = Adding::Move(goal).form(None, &idea.id);
+    let form = Adding::Move(goal).form(&Topic::Ideas, &idea.id);
     let notes = app.notes.read();
     let sort = match goal {
         Goal::Character => Some(Sort::Character),
@@ -857,7 +940,11 @@ fn MoveForm(idea: Idea, goal: Goal) -> Element {
         Goal::Thread | Goal::Scene => None,
     };
     let mut there: Vec<(String, String)> = match (goal, sort) {
-        (Goal::Scene, _) => Vec::new(),
+        (Goal::Scene, _) => {
+            let rows = app.rows().into_iter();
+            rows.map(|row| (row.id.clone(), scene_name(app, &row)))
+                .collect()
+        }
         (_, None) => {
             let threads = notes.threads.iter();
             threads.map(|t| (t.id.clone(), t.title.clone())).collect()
@@ -867,11 +954,21 @@ fn MoveForm(idea: Idea, goal: Goal) -> Element {
             profiles.map(|p| (p.id.clone(), p.name.clone())).collect()
         }
     };
-    there.sort_by_key(|(_, name)| name.to_lowercase());
-    let one = sort.map_or("thread", Sort::one);
+    if goal != Goal::Scene {
+        there.sort_by_key(|(_, name)| name.to_lowercase());
+    }
+    let one = match goal {
+        Goal::Scene => "scene",
+        Goal::Thread => "thread",
+        Goal::Character | Goal::Location => sort.map_or("", Sort::one),
+    };
+    let new_one = match goal {
+        Goal::Scene => "A new scene without a place yet…".to_string(),
+        _ => format!("A new {one}…"),
+    };
     let first = [
         (String::new(), "Choose one".to_string()),
-        (NEW.to_string(), format!("A new {one}…")),
+        (NEW.to_string(), new_one),
     ];
     let choices: Vec<_> = first.into_iter().chain(there.clone()).collect();
     let mut chosen = use_signal(|| {
@@ -879,7 +976,7 @@ fn MoveForm(idea: Idea, goal: Goal) -> Element {
         let known = choices.iter().any(|(id, _)| *id == kept);
         if known { kept } else { String::new() }
     });
-    let new = goal == Goal::Scene || chosen.read().as_str() == NEW;
+    let new = chosen.read().as_str() == NEW;
     let kinds = [
         ("note", "A note about them"),
         ("quote", "Something they say"),
@@ -892,18 +989,25 @@ fn MoveForm(idea: Idea, goal: Goal) -> Element {
         event.prevent_default();
         let name = typed(&event, "name");
         let name = name.split_whitespace().collect::<Vec<_>>().join(" ");
-        if goal == Goal::Scene {
-            let title = if name.is_empty() {
-                NEW_SCENE.into()
-            } else {
-                name
-            };
-            let said = format!("It is the unplaced scene “{title}” now.");
-            return app.move_idea(idea.clone(), Target::Scene(title), said);
-        }
         let id = chosen.read().clone();
         if id.is_empty() {
             return error.set(format!("Choose a {one} first."));
+        }
+        if goal == Goal::Scene {
+            let known = there.iter().find(|(other, _)| *other == id);
+            let (to, said) = match known {
+                Some((_, name)) => (Named::Known(id), format!("It is a note on “{name}” now.")),
+                None => {
+                    let title = if name.is_empty() {
+                        NEW_SCENE.into()
+                    } else {
+                        name
+                    };
+                    let said = format!("It is the unplaced scene “{title}” now.");
+                    (Named::New(title), said)
+                }
+            };
+            return app.move_idea(idea.clone(), Target::Scene(to), said);
         }
         if new && name.is_empty() {
             return error.set("A name is needed.".into());
@@ -935,17 +1039,16 @@ fn MoveForm(idea: Idea, goal: Goal) -> Element {
     };
     rsx! {
         form { class: "mark-form", onsubmit: submit, onmounted: show,
+            KeptChoice {
+                form: form.clone(),
+                name: "to",
+                label: "Which {one}",
+                choices,
+                first: true,
+                onchoose: move |id| { error.set(String::new()); chosen.set(id) },
+            }
             if goal == Goal::Scene {
-                p { "It makes a scene without a place yet, with this as its first words." }
-            } else {
-                KeptChoice {
-                    form: form.clone(),
-                    name: "to",
-                    label: "Which {one}",
-                    choices,
-                    first: true,
-                    onchoose: move |id| { error.set(String::new()); chosen.set(id) },
-                }
+                p { if new { "These are its first words." } else { "It becomes a note on the scene." } }
             }
             if new {
                 Kept { form: form.clone(), name: "name", label: if goal == Goal::Scene { "Title of the scene (optional)" } else { "Name of the new {one}" }, capitals: sort.is_some(), first: true }

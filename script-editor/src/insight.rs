@@ -114,11 +114,31 @@ impl Effect {
     }
 }
 
-/// Something written down before it has a place anywhere.
+/// Something written down: a note on a scene, or an idea that has no place anywhere yet.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Idea {
     pub id: String,
     pub text: String,
+    /// The scene it is a note on.
+    pub scene: Option<String>,
+    /// The words in the scene it is about. Without them it is about all of it.
+    pub spot: Option<Spot>,
+}
+
+/// Words in a scene, and what stands right before them, to tell them from the same words
+/// elsewhere in it. A line break stands between two lines.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Spot {
+    pub words: String,
+    pub before: String,
+}
+impl Spot {
+    /// Whether a scene still has these words.
+    pub fn is_in(&self, blocks: &[Block]) -> bool {
+        let lines: Vec<&str> = blocks.iter().map(|block| block.text.as_str()).collect();
+        let text = lines.join("\n").to_lowercase();
+        text.contains(&self.words.to_lowercase())
+    }
 }
 
 impl Idea {
@@ -139,6 +159,8 @@ pub struct Notes {
     pub profiles: Vec<Profile>,
     /// The newest first.
     pub ideas: Vec<Idea>,
+    /// The notes on scenes, the newest first.
+    pub on_scenes: Vec<Idea>,
     pub problems: Vec<String>,
     /// Second versions of files, made when two devices changed the same one.
     pub spares: Vec<String>,
@@ -604,6 +626,7 @@ mod tests {
         });
         let notes = Notes {
             profiles: Vec::new(),
+            on_scenes: Vec::new(),
             ideas: Vec::new(),
             people: people(),
             threads: threads.to_vec(),
