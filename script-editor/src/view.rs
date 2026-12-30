@@ -15,7 +15,7 @@ const KINDS: [(Kind, &str, &str); 6] = [
     (Kind::Transition, "transition", "Transition"),
 ];
 
-/// The outline of the series. Typing doesn't change it, so it doesn't redraw the script.
+/// The outline of the script. Typing doesn't change it, so it doesn't redraw the script.
 #[derive(Clone, Copy)]
 struct Outline(Memo<Vec<Row>>);
 
@@ -84,6 +84,7 @@ fn Editor(app: Same) -> Element {
     use_hook(|| crate::window::prepare(app));
     rsx! {
         Bar {}
+        Scripts {}
         SceneList {}
         Script {}
         Beside {}
@@ -91,10 +92,96 @@ fn Editor(app: Same) -> Element {
     }
 }
 
+/// The name of the script. It opens the list of all of them.
+#[component]
+fn Title() -> Element {
+    let app = use_context::<App>();
+    let open = app.drawer.read().as_ref() == Some(&Drawer::Scripts);
+    rsx! {
+        button {
+            r#type: "button",
+            class: "bar-title",
+            title: "Open another script, or start a new one",
+            aria_expanded: open,
+            onclick: move |_| app.list_scripts(),
+            span { "{app.title}" }
+            span { aria_hidden: "true", "▾" }
+        }
+    }
+}
+
+/// Every script, and a form for a new one.
+#[component]
+fn Scripts() -> Element {
+    let app = use_context::<App>();
+    if app.drawer.read().as_ref() != Some(&Drawer::Scripts) {
+        return rsx! {};
+    }
+    rsx! {
+        div { class: "scripts-back", onclick: move |_| app.close_drawer() }
+        nav { class: "scripts", "data-open": "true", aria_label: "Scripts",
+            div { class: "on-phone drawer-top",
+                strong { "Scripts" }
+                button { r#type: "button", onclick: move |_| app.close_drawer(), "Close" }
+            }
+            for (id , title) in app.scripts.read().iter().cloned() {
+                button {
+                    key: "{id}",
+                    r#type: "button",
+                    class: "scripts-one",
+                    aria_current: if *app.project.read() == id { "true" },
+                    onclick: move |_| app.open_script(id.clone()),
+                    "{title}"
+                }
+            }
+            NewScript {}
+        }
+    }
+}
+
+#[component]
+fn NewScript() -> Element {
+    let app = use_context::<App>();
+    let mut asking = use_signal(|| false);
+    if !asking() {
+        return rsx! {
+            button { r#type: "button", class: "scripts-new", onclick: move |_| asking.set(true), "New script" }
+        };
+    }
+    rsx! {
+        form {
+            class: "mark-form",
+            onsubmit: move |event| {
+                event.prevent_default();
+                app.new_script(typed(&event, "title"), typed(&event, "kind") == "series");
+            },
+            label {
+                "Title"
+                input { name: "title", required: true, onmounted: focus }
+            }
+            label {
+                "It is"
+                select { name: "kind",
+                    option { value: "series", "A series with episodes" }
+                    option { value: "film", "One film" }
+                }
+            }
+            div {
+                button { r#type: "submit", "Start it" }
+                button { r#type: "button", onclick: move |_| asking.set(false), "Cancel" }
+            }
+        }
+    }
+}
+
 #[component]
 fn Episodes() -> Element {
     let app = use_context::<App>();
     let Outline(rows) = use_context();
+    let film = use_memo(move || app.film());
+    if film() {
+        return rsx! {};
+    }
     let view = app.view.read().clone();
     let mut views: Vec<(String, String)> = by_episode(&rows.read())
         .into_iter()
@@ -145,7 +232,7 @@ fn Bar() -> Element {
     };
     rsx! {
         header { class: "bar",
-            strong { class: "bar-title", "{app.title}" }
+            Title {}
             button { r#type: "button", class: "on-phone bar-here", onclick: move |_| drawer.set(Some(Drawer::Scenes)), "{here}" }
             Episodes {}
             div { class: "bar-kinds", role: "group", aria_label: "Kind of line",
@@ -175,6 +262,7 @@ fn SceneList() -> Element {
     let app = use_context::<App>();
     let Outline(rows) = use_context();
     let current = use_memo(move || app.at.read().as_ref().map(|at| at.id.clone()));
+    let film = use_memo(move || app.film());
     let mut moving = app.moving;
     let view = app.view.read().clone();
     let moved = moving.read().clone();
@@ -185,7 +273,9 @@ fn SceneList() -> Element {
                 p { class: "scenes-moving", "Where should “{row.title}” go?" }
                 button { r#type: "button", class: "scenes-cancel", onclick: move |_| moving.set(None), "Cancel" }
                 for (episode , scenes) in by_episode(&rows) {
-                    h2 { "{episode_name(&episode)}" }
+                    if !episode.is_empty() {
+                        h2 { "{episode_name(&episode)}" }
+                    }
                     Places { episode, scenes, moving: row.id.clone() }
                 }
             }
@@ -194,12 +284,12 @@ fn SceneList() -> Element {
     rsx! {
         nav { class: "scenes", "data-open": app.drawer.read().as_ref() == Some(&Drawer::Scenes), aria_label: "Scenes",
             div { class: "on-phone drawer-top",
-                strong { "{app.title}" }
+                Title {}
                 button { r#type: "button", onclick: move |_| app.close_drawer(), "Close" }
             }
             div { class: "on-phone", Episodes {} }
             for (episode , scenes) in by_episode(&rows).into_iter().filter(|(episode, _)| view.is_empty() || *episode == view) {
-                if view.is_empty() {
+                if view.is_empty() && !episode.is_empty() {
                     h2 { "{episode_name(&episode)}" }
                 }
                 for row in scenes {
@@ -218,6 +308,9 @@ fn SceneList() -> Element {
                         }
                     }
                 }
+            }
+            if !film() {
+                button { r#type: "button", class: "scenes-episode", onclick: move |_| app.new_episode(), "Add an episode" }
             }
             button { r#type: "button", class: "on-phone drawer-pdf", onclick: move |_| { app.close_drawer(); app.pdf() }, "Save a PDF of what's in view" }
         }
@@ -271,7 +364,7 @@ fn Script() -> Element {
                     key: "{row.id}",
                     class: "scene-part",
                     hidden: !view.is_empty() && row.episode != view,
-                    if view.is_empty() && (index == 0 || rows[index - 1].episode != row.episode) {
+                    if view.is_empty() && !row.episode.is_empty() && (index == 0 || rows[index - 1].episode != row.episode) {
                         h2 { class: "episode-title", "{episode_name(&row.episode)}" }
                     }
                     SceneLabel { row: row.clone(), renaming: form == Some(Form::Rename(row.id.clone())) }
@@ -490,10 +583,10 @@ fn Beside() -> Element {
                 }
             }
             for file in app.notes.read().spares.iter() {
-                p { class: "beside-problem", "src/content/{file} is a second version from another device. It isn't counted here." }
+                p { class: "beside-problem", "{file} is a second version from another device. It isn't counted here." }
             }
             for file in app.notes.read().problems.iter() {
-                p { class: "beside-problem", "src/content/{file} can't be read, so it isn't counted here." }
+                p { class: "beside-problem", "{file} can't be read, so it isn't counted here." }
             }
         }
     }
@@ -507,19 +600,22 @@ fn About(speaker: Speaker) -> Element {
         .map(|(name, scenes)| format!("{name}\u{a0}{scenes}"))
         .collect();
     let company = company.join(", ");
+    let film = speaker.episodes.iter().all(|(name, ..)| name.is_empty());
     rsx! {
         h2 { class: "beside-name", "{speaker.name}" }
         dl { title: "Each time a character speaks is one line",
             dt { "Lines in this scene" }
             dd { "{speaker.scene}" }
-            dt { "Whole series (no. {speaker.rank})" }
+            dt { if film { "Whole script" } else { "Whole series" } " (no. {speaker.rank})" }
             dd { "{speaker.series}" }
         }
-        ol { class: "beside-episodes", aria_label: "Lines in each episode",
-            for (name , lines , here) in speaker.episodes.iter() {
-                li { key: "{name}", "data-here": *here,
-                    span { "Ep {name.trim_start_matches(\"episode-\")}" }
-                    strong { "{lines}" }
+        if !film {
+            ol { class: "beside-episodes", aria_label: "Lines in each episode",
+                for (name , lines , here) in speaker.episodes.iter() {
+                    li { key: "{name}", "data-here": *here,
+                        span { "Ep {name.trim_start_matches(\"episode-\")}" }
+                        strong { "{lines}" }
+                    }
                 }
             }
         }

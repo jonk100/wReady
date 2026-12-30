@@ -2,7 +2,7 @@
 
 This document describes how the content of this app is organised — what each collection is for, how collections relate to each other, and practical conventions for creating new content.
 
-All collections are defined in `src/content/content.config.ts` using Astro's `defineCollection` and Zod schemas. Each collection maps to a folder inside `src/content/`. Every file in a collection folder is a `.mdx` file with a frontmatter block at the top and optional prose body below.
+All collections are defined in `src/content/content.config.ts` using Astro's `defineCollection` and Zod schemas. Each collection maps to a folder inside `src/content/`, except those that belong to a script: each script has one folder, `src/content/scripts/<script>/`, with a folder in it for each collection. The script itself (`projects`) is its `about.mdx`. Every file in a collection folder is a `.mdx` file with a frontmatter block at the top and optional prose body below.
 
 ## The big picture
 
@@ -18,11 +18,11 @@ Everything is linked by slug references. Slugs are derived from the file path in
 
 ## Slug conventions
 
-Slugs are based on the file path relative to the collection folder. Nested directories are fully supported and are the standard way to organise content.
+Slugs are based on the file path relative to the collection folder. For the files of a script, the collection is left out of the slug. Nested directories are fully supported and are the standard way to organise content.
 
 Example:
 
-`src/content/characters/her-majestys-displeasure/nigel-finch.mdx`
+`src/content/scripts/her-majestys-displeasure/characters/nigel-finch.mdx`
 
 Slug: `her-majestys-displeasure/nigel-finch`
 
@@ -664,7 +664,7 @@ This is the pattern for most queries — `getCollection` plus array filter metho
 
 1. Define it in `content.config.ts` with `defineCollection` and a Zod schema
 2. Add it to the `export const collections` object at the bottom of the file
-3. Create the corresponding folder in `src/content/`
+3. Create the corresponding folder in `src/content/`, or in each script's folder with `partOfScript`
 4. Use `reference("collection-name")` for any relationships to existing collections
 
 Clear the `.astro` cache folder if TypeScript types don't update immediately after adding a new collection.

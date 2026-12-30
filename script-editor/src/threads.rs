@@ -170,7 +170,7 @@ mod tests {
     fn every_real_thread_can_be_changed_and_put_back() {
         let folder = concat!(
             env!("CARGO_MANIFEST_DIR"),
-            "/../src/content/threads/her-majestys-displeasure"
+            "/../src/content/scripts/her-majestys-displeasure/threads"
         );
         let mut seen = 0;
         for file in std::fs::read_dir(folder).unwrap() {

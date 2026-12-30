@@ -15,8 +15,7 @@ import PreviousNextScene from "../../components/scenes/PreviousNextScene.astro";
 import MetadataHeader from "../../components/scenes/MetadataHeader.astro";
 
 import { readFileSync } from "node:fs";
-import { join } from "node:path";
-import { readVersion } from "@/utils/script/sceneFiles";
+import { fileFor, readVersion } from "@/utils/script/sceneFiles";
 import '@/styles/pages/scenes/slug.css';
 
 /**
@@ -41,10 +40,9 @@ const { scene } = Astro.props;
 const { Content } = await render(scene);
 
 // Get raw markdown content for editor
-const scenePath = join(process.cwd(), "src/content/scenes", `${scene.id}.mdx`);
 let rawContent = "";
 try {
-  rawContent = readFileSync(scenePath, "utf-8");
+  rawContent = readFileSync(fileFor(scene.id), "utf-8");
 } catch (error) {
   console.error("Could not read scene file:", error);
 }

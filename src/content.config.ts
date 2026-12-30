@@ -17,12 +17,30 @@ const nonEmptyString = z.string().min(1);
 const optionalString = z.string().optional();
 const positiveInt = z.number().int().positive();
 
+/** Each script has one folder here with everything that belongs to it. */
+const SCRIPTS = "./src/content/scripts";
+
+/**
+ * One kind of file from every script's folder. `<script>/scenes/episode-1/s1-shed.mdx` has
+ * the ID `<script>/episode-1/s1-shed`: other files and links use it without the kind.
+ */
+const partOfScript = (kind: string) =>
+  glob({
+    pattern: `*/${kind}/**/*.{md,mdx}`,
+    base: SCRIPTS,
+    generateId: ({ entry }) => entry.replace(/\.mdx?$/, "").replace(`/${kind}/`, "/"),
+  });
+
 // ---------------------------------------------------------------------------
 // TOP-LEVEL CONTAINERS
 // ---------------------------------------------------------------------------
 
 const projects = defineCollection({
-  loader: glob({ pattern: "**/*.{md,mdx}", base: "./src/content/projects" }),
+  loader: glob({
+    pattern: "*/about.{md,mdx}",
+    base: SCRIPTS,
+    generateId: ({ entry }) => entry.split("/")[0],
+  }),
   schema: z.object({
     title: z.string(),
     type: z.enum(["screenplay-series", "standalone-film", "book"]),
@@ -194,7 +212,7 @@ const actors = defineCollection({
 // ---------------------------------------------------------------------------
 
 const characters = defineCollection({
-  loader: glob({ pattern: "**/*.{md,mdx}", base: "./src/content/characters" }),
+  loader: partOfScript("characters"),
   schema: z.object({
     name: z.string(),
     project: reference("projects"),
@@ -218,7 +236,7 @@ const characters = defineCollection({
 });
 
 const locations = defineCollection({
-  loader: glob({ pattern: "**/*.{md,mdx}", base: "./src/content/locations" }),
+  loader: partOfScript("locations"),
   schema: z.object({
     name: z.string(),
     project: reference("projects"),
@@ -236,7 +254,7 @@ const locations = defineCollection({
 });
 
 const plots = defineCollection({
-  loader: glob({ pattern: "**/*.{md,mdx}", base: "./src/content/plots" }),
+  loader: partOfScript("plots"),
   schema: z.object({
     title: z.string(),
     project: reference("projects"),
@@ -253,7 +271,7 @@ const plots = defineCollection({
 // ---------------------------------------------------------------------------
 
 const episodes = defineCollection({
-  loader: glob({ pattern: "**/*.{md,mdx}", base: "./src/content/episodes" }),
+  loader: partOfScript("episodes"),
   schema: z.object({
     title: z.string(),
     project: reference("projects"),
@@ -282,7 +300,7 @@ const episodes = defineCollection({
 });
 
 const sequences = defineCollection({
-  loader: glob({ pattern: "**/*.{md,mdx}", base: "./src/content/sequences" }),
+  loader: partOfScript("sequences"),
   schema: z.object({
     title: z.string(),
     project: reference("projects"),
@@ -293,7 +311,7 @@ const sequences = defineCollection({
 });
 
 const scenes = defineCollection({
-  loader: glob({ pattern: "**/*.{md,mdx}", base: "./src/content/scenes" }),
+  loader: partOfScript("scenes"),
   schema: z.object({
     title: z.string().default("Untitled"),
     heading: z.string(),
@@ -322,7 +340,7 @@ const scenes = defineCollection({
 // ---------------------------------------------------------------------------
 
 const beats = defineCollection({
-  loader: glob({ pattern: "**/*.{md,mdx}", base: "./src/content/beats" }),
+  loader: partOfScript("beats"),
   schema: z.object({
     project: reference("projects"),
 

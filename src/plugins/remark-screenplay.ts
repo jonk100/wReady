@@ -454,7 +454,7 @@ function escapeRegExp(input: string) {
  */
 function isSceneFilePath(filePath: string) {
   const normalized = filePath.replace(/\\/g, "/").toLowerCase();
-  return normalized.includes("/src/content/scenes/");
+  return /\/src\/content\/scripts\/[^/]+\/scenes\//.test(normalized);
 }
 
 /**

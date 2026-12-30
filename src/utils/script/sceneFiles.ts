@@ -20,20 +20,21 @@ export interface SceneFile {
 export class SceneChangedError extends Error {}
 
 const defaultRoot = () => process.cwd();
-const scenesDir = (root: string) => path.join(root, "src/content/scenes");
+const scenesDir = (root: string, project: string) => path.join(root, "src/content/scripts", project, "scenes");
 const versionOf = (raw: string) => createHash("sha256").update(raw).digest("hex").slice(0, 16);
 
 /** `project/episode-1/s1-name` and nothing that could lead out of the folder. */
-const ID = /^[a-z0-9_-]+(\/[a-z0-9_-]+)*$/i;
+const ID = /^[a-z0-9_-]+(\/[a-z0-9_-]+)+$/i;
 
-function fileFor(id: string, root: string): string {
+export function fileFor(id: string, root = defaultRoot()): string {
   if (!ID.test(id)) throw new Error("That is not a scene name.");
-  return path.join(scenesDir(root), `${id}.mdx`);
+  const [project, ...rest] = id.split("/");
+  return `${path.join(scenesDir(root, project), ...rest)}.mdx`;
 }
 
 export async function listScenes(project: string, root = defaultRoot()): Promise<SceneFile[]> {
-  if (!ID.test(project)) return [];
-  const dir = path.join(scenesDir(root), project);
+  if (!/^[a-z0-9_-]+$/i.test(project)) return [];
+  const dir = scenesDir(root, project);
   const names = await fs.readdir(dir, { recursive: true }).catch(() => [] as string[]);
   const scenes = await Promise.all(
     names.filter((name) => name.endsWith(".mdx")).map(async (name) => {

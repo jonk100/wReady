@@ -1,5 +1,5 @@
-//! The wReady script editor: *Her Majesty's Displeasure* as one continuous screenplay, read
-//! from and saved to the scene files in `src/content/scenes`. The same app runs on Android.
+//! The wReady script editor: each script as one continuous screenplay, read from and saved to
+//! its scene files in `src/content/scripts`. The same app runs on Android.
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;

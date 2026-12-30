@@ -39,6 +39,11 @@
 [ ] - write about creative writing techniques
 [ ] - create a series on data structures and algorithms
 
+## Roofdust
+
+[x] - set up the script, with an empty first episode and the main crew as characters
+[ ] - bring in scenes from the cartoon (~/Roofdust/Scenes) once there are ones Jon wants to keep; the 19 there now are only a proof of concept (Jon, 2026-12-29)
+
 ## Her Majesty's Displeasure
 
 [x] - add all scenes to her majesty's displeasure
@@ -63,13 +68,15 @@
 [x] - script editor: line counts and threads beside the page
 [x] - script editor: change what a scene does to a thread from the panel
 [ ] - script editor: show threads across scenes: follow one thread in the scene list, and a map of the series (later)
+[x] - script editor: more than one script, with a list to switch and start new ones, and adding episodes
+[x] - one folder per script in src/content/scripts/
 [x] - script editor: Android app
 [x] - script editor: put the Android app on Jon's phone and sync the script with Syncthing
 [ ] - threads: write descriptions for the six threads that have none (finchley-characterization, institution-absurdity, institution-records, institution-surveillance, john-survival, ringo-thread)
 [ ] - character stats on the website: count names exactly ("john" also counts Glyn Johns, "george" also counts George Martin)
 [ ] - script editor: remove the browser version (/write) once the desktop app has proved itself
 [x] - script editor: install the desktop app on the laptop (scripts/install-script-editor --to laptop)
-[ ] - "A Cold, Hard Place" stays out for now (Jon, 2026-12-29), kept in cut-scenes/: maybe find a home for Ringo's "We used to laugh" and John's "playing the corpse for the cameras"
+[ ] - "A Cold, Hard Place" stays out for now (Jon, 2026-12-29), kept in its cut-scenes folder: maybe find a home for Ringo's "We used to laugh" and John's "playing the corpse for the cameras"
 [ ] - scene pages: lines with *italics* show their a-/d- codes
 [ ] - implement beat timeline visualization
 [ ] - add character relationship diagrams

@@ -283,7 +283,10 @@ pub fn pdf(title: &str, subtitle: &str, pages: &[Page]) -> Result<Vec<u8>> {
     let mut document = Document::new();
     document.set_metadata(
         Metadata::new()
-            .title(format!("{title}: {subtitle}"))
+            .title(match subtitle {
+                "" => title.to_string(),
+                subtitle => format!("{title}: {subtitle}"),
+            })
             .language("en".into()),
     );
     let centered = |row: usize, text: &str| {

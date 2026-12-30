@@ -3,7 +3,6 @@
 
 use std::cell::Cell;
 use std::rc::Rc;
-use std::time::Duration;
 
 use dioxus::core::{Runtime, current_scope_id};
 use dioxus::desktop::tao::platform::unix::WindowExtUnix;
@@ -12,7 +11,6 @@ use dioxus::prelude::*;
 use gtk::gdk::EventType;
 use gtk::glib::Propagation;
 use gtk::prelude::{GtkWindowExt, WidgetExt};
-use tokio::time::{sleep, timeout};
 use webkit2gtk::{WebContextExt, WebViewExt};
 use wry::WebViewExtUnix;
 
@@ -53,11 +51,7 @@ fn save_before_closing(app: App) {
         let (told, saving) = (told.clone(), saving.clone());
         runtime.in_scope(scope, || {
             spawn(async move {
-                // The last keys may still be on their way to the typing area and back
-                let pause = "await new Promise((done) => setTimeout(done, 150)); return 1";
-                let _ = timeout(Duration::from_millis(1500), document::eval(pause).join::<u8>()).await;
-                sleep(Duration::from_millis(30)).await;
-                if app.save_all().await {
+                if app.finish().await {
                     window().close();
                     return;
                 }

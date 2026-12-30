@@ -440,7 +440,8 @@ document.addEventListener("click", (event) => {
 /** Reading without a cursor: the scene at the top of the screen is the one the bar shows. */
 function reading() {
   if (!narrow.matches || sceneOf(document.activeElement)) return;
-  const seen = areas().find((el) => el.getBoundingClientRect().bottom > innerHeight * 0.3);
+  const shown = areas();
+  const seen = shown.find((el) => el.getBoundingClientRect().bottom > innerHeight * 0.3) ?? shown.at(-1);
   if (!seen || reported === `reading ${seen.dataset.scene}`) return;
   reported = `reading ${seen.dataset.scene}`;
   tell({ at: { id: seen.dataset.scene, kind: "scene", line: 0 } });

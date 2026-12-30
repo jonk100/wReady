@@ -68,7 +68,7 @@ describe("scene text", () => {
 describe("saving", () => {
   const setup = async () => {
     const root = await fs.mkdtemp(path.join(os.tmpdir(), "wready-"));
-    const file = path.join(root, "src/content/scenes/show/episode-1/s1-shed.mdx");
+    const file = path.join(root, "src/content/scripts/show/scenes/episode-1/s1-shed.mdx");
     await fs.mkdir(path.dirname(file), { recursive: true });
     await fs.writeFile(file, '---\ntitle: "Shed"\nsceneNumber: 1\nepisode: "show/episode-1"\n---\n\na-One.\n');
     return { root, file, scene: (await listScenes("show", root))[0] };
@@ -92,7 +92,7 @@ describe("saving", () => {
 
   it("refuses names that lead out of the scenes folder", async () => {
     const { root, scene } = await setup();
-    for (const id of ["../projects/show", "show/../../x", "/etc/passwd", ""]) {
+    for (const id of ["../projects/show", "show/../../x", "/etc/passwd", "show", ""]) {
       await assert.rejects(saveScene({ id, version: scene.version, body: "x" }, root));
     }
     await fs.rm(root, { recursive: true });

@@ -5,7 +5,7 @@
 #   scripts/install-phone-app --to <adb device>   on another one (`adb devices` lists them)
 #   scripts/install-phone-app --build             only builds, and says where the app is
 #
-# What it changes: the app on the phone. The script on the phone is never touched.
+# What it changes: the app on the phone. The scripts on the phone are never touched.
 # It needs the Android tools in ~/Android/Sdk, Java 25 and `dx` (Dioxus).
 set -euo pipefail
 

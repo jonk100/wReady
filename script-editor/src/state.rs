@@ -1,5 +1,6 @@
 //! What the window knows, and everything it can do with it.
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -9,10 +10,10 @@ use dioxus::prelude::*;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use tokio::task::spawn_blocking;
-use tokio::time::sleep;
+use tokio::time::{sleep, timeout};
 
 use crate::blocks::{self, Block, From, Kind, Source};
-use crate::files::{Library, Order, Saved, SceneFile};
+use crate::files::{Library, NEW_SCENE, Order, Saved, SceneFile};
 use crate::insight::{self, Insight, Moment, Notes, SceneLines};
 use crate::pages::{self, Part};
 use crate::threads::Change;
@@ -196,9 +197,10 @@ pub enum Mark {
     New(String, Option<String>),
 }
 
-/// On a phone the scene list and the panel open over the script.
+/// What opens over the script. On a computer only the scripts do: the rest is always there.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Drawer {
+    Scripts,
     Scenes,
     Beside,
 }
@@ -220,11 +222,13 @@ pub enum Health {
 #[derive(Clone, Copy)]
 pub struct App {
     library: CopyValue<Library>,
-    project: CopyValue<String>,
+    pub project: Signal<String>,
     page: CopyValue<Option<Eval>>,
-    pub title: CopyValue<String>,
+    pub title: Signal<String>,
+    /// Every script with its title, as they were when the list was opened.
+    pub scripts: Signal<Vec<(String, String)>>,
     pub scenes: Signal<Vec<Scene>>,
-    /// The episode in view, or nothing for the whole series.
+    /// The episode in view, or nothing for the whole script.
     pub view: Signal<String>,
     pub at: Signal<Option<At>>,
     pub notes: Signal<Notes>,
@@ -233,7 +237,6 @@ pub struct App {
     /// The scene that is being moved.
     pub moving: Signal<Option<String>>,
     pub marking: Signal<Option<Marking>>,
-    /// What is open over the script on a phone.
     pub drawer: Signal<Option<Drawer>>,
 }
 
@@ -272,7 +275,19 @@ fn variable(name: &str) -> Option<PathBuf> {
         .map(PathBuf::from)
 }
 
-/// Remembers the episode and the scene that were open.
+/// Which script was open, and the episode and the scene in each.
+#[derive(Default, Serialize, Deserialize)]
+struct Places {
+    open: String,
+    places: BTreeMap<String, (String, String)>,
+}
+impl Places {
+    fn read() -> Places {
+        let text = std::fs::read_to_string(last_place_file()).unwrap_or_default();
+        serde_json::from_str(&text).unwrap_or_default()
+    }
+}
+
 fn last_place_file() -> PathBuf {
     #[cfg(target_os = "android")]
     return folder().join(".last-place");
@@ -300,47 +315,68 @@ fn moved(mut order: Order, id: &str, episode: &str, before: Option<&str>) -> Ord
     order
 }
 
-impl App {
-    /// Reads the script: the first project with scenes in `$WREADY_DIR` or `~/Projects/wReady`.
-    pub fn open() -> Result<App> {
-        let root = variable("WREADY_DIR").unwrap_or_else(folder);
-        let library = Library::open(root)?;
-        let project = library.projects().into_iter().next();
-        let project = project.ok_or_else(|| anyhow::anyhow!("There are no scenes yet."))?;
-        let mut scenes: Vec<Scene> = library
-            .list(&project)?
-            .into_iter()
-            .map(Scene::new)
-            .collect();
+/// A script as it is in its files, opened where it was left.
+struct Opened {
+    title: String,
+    scenes: Vec<Scene>,
+    view: String,
+    at: Option<At>,
+    notes: Notes,
+}
+impl Opened {
+    fn read(library: &Library, project: &str) -> Result<Opened> {
+        let mut scenes: Vec<Scene> = library.list(project)?.into_iter().map(Scene::new).collect();
         for scene in &mut scenes {
             scene.spare = library.has_spare(&scene.file.id);
         }
         anyhow::ensure!(!scenes.is_empty(), "There are no scenes yet.");
 
-        let place = std::fs::read_to_string(last_place_file()).unwrap_or_default();
-        let mut place = place.lines().map(str::to_string);
+        let place = Places::read().places.remove(project);
+        let (view, at) = place.unzip();
         let first = scenes[0].file.episode.clone();
-        let view = place
-            .next()
+        let view = view
             .filter(|view| view.is_empty() || scenes.iter().any(|s| &s.file.episode == view))
             .unwrap_or(first);
-        let at = place
-            .next()
-            .filter(|id| scenes.iter().any(|s| &s.file.id == id));
-
-        Ok(App {
-            title: CopyValue::new(library.project_title(&project)),
-            notes: Signal::new(library.notes(&project)),
-            library: CopyValue::new(library),
-            project: CopyValue::new(project),
-            page: CopyValue::new(None),
-            scenes: Signal::new(scenes),
-            view: Signal::new(view),
-            at: Signal::new(at.map(|id| At {
+        let at = at.filter(|id| scenes.iter().any(|s| &s.file.id == id));
+        Ok(Opened {
+            title: library.title(project),
+            notes: library.notes(project),
+            scenes,
+            view,
+            at: at.map(|id| At {
                 id,
                 kind: Kind::Action,
                 line: 0,
-            })),
+            }),
+        })
+    }
+}
+
+impl App {
+    /// Opens the script that was open last, or else the first one, in `$WREADY_DIR` or
+    /// `~/Projects/wReady`.
+    pub fn open() -> Result<App> {
+        let root = variable("WREADY_DIR").unwrap_or_else(folder);
+        let library = Library::open(root)?;
+        let scripts = library.scripts();
+        let last = Places::read().open;
+        let project = scripts.iter().find(|(id, _)| *id == last);
+        let (project, _) = project
+            .or(scripts.first())
+            .ok_or_else(|| anyhow::anyhow!("There are no scenes yet."))?
+            .clone();
+        let opened = Opened::read(&library, &project)?;
+
+        Ok(App {
+            title: Signal::new(opened.title),
+            notes: Signal::new(opened.notes),
+            library: CopyValue::new(library),
+            project: Signal::new(project),
+            scripts: Signal::new(scripts),
+            page: CopyValue::new(None),
+            scenes: Signal::new(opened.scenes),
+            view: Signal::new(opened.view),
+            at: Signal::new(opened.at),
             notice: Signal::new(None),
             form: Signal::new(None),
             moving: Signal::new(None),
@@ -362,6 +398,12 @@ impl App {
             spare: scene.spare,
         });
         rows.collect()
+    }
+
+    /// Whether the script has no episodes.
+    pub fn film(self) -> bool {
+        let scenes = self.scenes.read();
+        scenes.iter().all(|scene| scene.file.episode.is_empty())
     }
 
     pub fn health(self) -> (Health, String) {
@@ -463,24 +505,16 @@ impl App {
 
     fn hear(self, message: FromPage) {
         match message {
-            FromPage::Ready => {
-                let ids: Vec<String> = self
-                    .scenes
-                    .peek()
-                    .iter()
-                    .map(|s| s.file.id.clone())
-                    .collect();
-                self.load(&ids);
-                let place = self.at.peek().clone();
-                if let Some(place) = place {
-                    self.go(&place.id);
-                }
-            }
+            FromPage::Ready => self.load_all(),
             FromPage::Changed { id, lines } => {
                 self.edit(&id, |scene| scene.set_lines(lines));
                 self.save_soon(id, SAVE_DELAY);
             }
             FromPage::At(now) => {
+                let known = |scene: &Scene| scene.file.id == now.id;
+                if !self.scenes.peek().iter().any(known) {
+                    return; // From the script that was open before this one
+                }
                 let mut at = self.at;
                 let elsewhere = at.peek().as_ref().is_none_or(|before| before.id != now.id);
                 at.set(Some(now));
@@ -534,6 +568,17 @@ impl App {
         }
     }
 
+    /// Sends the whole script and goes to where it was left.
+    fn load_all(self) {
+        let order = self.order();
+        let ids: Vec<String> = order.into_iter().map(|(id, _)| id).collect();
+        self.load(&ids);
+        let place = self.at.peek().clone();
+        if let Some(place) = place {
+            self.go(&place.id);
+        }
+    }
+
     fn remember_place(self) {
         let view = self.view.peek().clone();
         let id = self
@@ -543,11 +588,108 @@ impl App {
             .map(|at| at.id.clone())
             .unwrap_or_default();
         let path = last_place_file();
+        let mut places = Places::read();
+        places.open = self.project.peek().clone();
+        places.places.insert(places.open.clone(), (view, id));
         // Losing this only means starting at the top next time
         if let Some(folder) = path.parent() {
             let _ = std::fs::create_dir_all(folder);
         }
-        let _ = std::fs::write(path, format!("{view}\n{id}\n"));
+        let _ = std::fs::write(path, json!(places).to_string());
+    }
+
+    /* ── More than one script ── */
+
+    /// Opens or closes the list of scripts.
+    pub fn list_scripts(self) {
+        let (mut drawer, mut scripts) = (self.drawer, self.scripts);
+        if *drawer.peek() == Some(Drawer::Scripts) {
+            return drawer.set(None);
+        }
+        scripts.set(self.library.read().scripts());
+        drawer.set(Some(Drawer::Scripts));
+    }
+
+    pub fn open_script(self, project: String) {
+        run(self.turn_to(project));
+    }
+
+    /// Saves this script and shows another one in its place.
+    async fn turn_to(self, project: String) {
+        self.close_drawer();
+        if *self.project.peek() == project {
+            return;
+        }
+        let (library, name) = (self.library.read().clone(), project.clone());
+        let opened = match spawn_blocking(move || Opened::read(&library, &name)).await {
+            Ok(Ok(opened)) => opened,
+            Ok(Err(error)) => return self.say(format!("That script can't be opened: {error:#}")),
+            Err(error) => return self.say(format!("That script can't be opened: {error}")),
+        };
+        if !self.finish().await {
+            return self.say("The other script isn't open yet, because some words in this one aren't saved. Look at the message at the top right.");
+        }
+        // Nothing waits from here on, so no words can arrive for the script that goes away
+        let App {
+            project: mut own,
+            mut title,
+            mut scenes,
+            mut view,
+            mut at,
+            mut notes,
+            mut notice,
+            mut form,
+            mut moving,
+            mut marking,
+            ..
+        } = self;
+        own.set(project);
+        title.set(opened.title);
+        scenes.set(opened.scenes);
+        view.set(opened.view);
+        at.set(opened.at);
+        notes.set(opened.notes);
+        notice.set(None);
+        form.set(None);
+        moving.set(None);
+        marking.set(None);
+        self.remember_place();
+        document::eval("scrollTo(0, 0)");
+        self.load_all();
+    }
+
+    pub fn new_script(self, title: String, series: bool) {
+        let title = title.trim().to_string();
+        if title.is_empty() {
+            return;
+        }
+        run(async move {
+            let library = self.library.read().clone();
+            let made = spawn_blocking(move || library.new_script(&title, series)).await;
+            match made {
+                Ok(Ok(project)) => {
+                    self.turn_to(project.clone()).await;
+                    let first = self.scenes.peek().first().map(|s| s.file.id.clone());
+                    if *self.project.peek() == project {
+                        self.tell(json!({ "go": { "id": first, "end": true } }));
+                    }
+                }
+                Ok(Err(error)) => self.say(format!("The script wasn't made: {error:#}.")),
+                Err(error) => self.say(format!("The script wasn't made: {error}.")),
+            }
+        });
+    }
+
+    pub fn new_episode(self) {
+        run(async move {
+            let added =
+                self.reorganise(|library, project, order| library.new_episode(project, &order));
+            if let Some((scene, episode)) = added.await {
+                self.show(episode);
+                self.close_drawer();
+                self.tell(json!({ "go": { "id": scene, "end": true } }));
+            }
+        });
     }
 
     pub fn show(self, view: String) {
@@ -684,6 +826,16 @@ impl App {
         !self.scenes.peek().iter().any(Scene::busy)
     }
 
+    /// Saves everything, with the last keys that may still be on their way to the typing area
+    /// and back.
+    pub async fn finish(self) -> bool {
+        let pause = "await new Promise((done) => setTimeout(done, 150)); return 1";
+        let pause = document::eval(pause).join::<u8>();
+        let _ = timeout(Duration::from_millis(1500), pause).await;
+        sleep(Duration::from_millis(30)).await;
+        self.save_all().await
+    }
+
     /// Counts every change, to tell whether there is a new one.
     #[cfg(not(target_os = "android"))]
     pub fn edits(self) -> u64 {
@@ -738,7 +890,8 @@ impl App {
                 .map(|scene| (scene.file.id.clone(), scene.file.raw.clone()))
                 .collect()
         };
-        let (library, project) = (self.library.read().clone(), self.project.read().clone());
+        let (library, project) = (self.library.read().clone(), self.project.peek().clone());
+        let own = project.clone();
         let read = spawn_blocking(move || {
             let files = library.list(&project).ok()?;
             let spares = files.iter().filter(|file| library.has_spare(&file.id));
@@ -748,6 +901,9 @@ impl App {
         let Ok(Some((files, spares, notes))) = read.await else {
             return; // Saving reports it when the files can't be reached
         };
+        if *self.project.peek() != own {
+            return; // Another script was opened in the meantime
+        }
         if notes != *self.notes.peek() {
             let mut own = self.notes;
             own.set(notes);
@@ -840,7 +996,7 @@ impl App {
         self.refresh().await;
         let (library, project, order) = (
             self.library.read().clone(),
-            self.project.read().clone(),
+            self.project.peek().clone(),
             self.order(),
         );
         let done = spawn_blocking(move || work(&library, &project, order)).await;
@@ -861,7 +1017,7 @@ impl App {
     pub fn add_after(self, after: String, title: String, heading: String) {
         run(async move {
             let title = if title.trim().is_empty() {
-                "New scene".into()
+                NEW_SCENE.into()
             } else {
                 title.trim().to_string()
             };
@@ -913,12 +1069,15 @@ impl App {
             };
             let mut notice = self.notice;
             notice.set(Some(Notice {
-                text: format!(
-                    "“{}” is now scene {}, in {}.",
-                    row.title,
-                    row.number,
-                    episode_name(&episode)
-                ),
+                text: match episode.as_str() {
+                    "" => format!("“{}” is now scene {}.", row.title, row.number),
+                    episode => format!(
+                        "“{}” is now scene {}, in {}.",
+                        row.title,
+                        row.number,
+                        episode_name(episode)
+                    ),
+                },
                 undo: Some(Undo::Scenes(EarlierOrder {
                     order,
                     restore: None,
@@ -1023,15 +1182,18 @@ impl App {
         self,
         work: impl FnOnce(&Library, &str) -> Result<T> + Send + 'static,
     ) -> Option<T> {
-        let (library, project) = (self.library.read().clone(), self.project.read().clone());
+        let (library, project) = (self.library.read().clone(), self.project.peek().clone());
+        let own = project.clone();
         let done = spawn_blocking(move || {
             let done = work(&library, &project);
             (done, library.notes(&project))
         });
         let error = match done.await {
             Ok((done, now)) => {
-                let mut notes = self.notes;
-                notes.set(now);
+                if *self.project.peek() == own {
+                    let mut notes = self.notes;
+                    notes.set(now);
+                }
                 match done {
                     Ok(done) => return Some(done),
                     Err(error) => format!("{error:#}"),
@@ -1094,10 +1256,16 @@ impl App {
     pub fn pdf(self) {
         let title = self.title.read().clone();
         let view = self.view.peek().clone();
-        let subtitle = if view.is_empty() {
-            "Whole series".to_string()
+        let film = self.film();
+        let subtitle = match view.as_str() {
+            _ if film => String::new(),
+            "" => "Whole series".to_string(),
+            view => episode_name(view),
+        };
+        let name = if film {
+            title.clone()
         } else {
-            episode_name(&view)
+            format!("{title} - {subtitle}")
         };
         let pages = self.with_parts(pages::lay_out);
         run(async move {
@@ -1105,7 +1273,7 @@ impl App {
                 let bytes = pages::pdf(&title, &subtitle, &pages)?;
                 let folder = downloads();
                 std::fs::create_dir_all(&folder)?;
-                let path = free_name(&folder, &format!("{title} - {subtitle}").replace('/', "-"));
+                let path = free_name(&folder, &name.replace('/', "-"));
                 std::fs::write(&path, bytes)?;
                 Ok(path)
             });

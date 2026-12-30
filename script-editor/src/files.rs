@@ -1,4 +1,8 @@
-//! Reads and changes the scene files on disk.
+//! Reads and changes the files of the scripts on disk.
+//!
+//! Everything of a script is in its own folder, `src/content/scripts/<script>/`: `about.mdx`,
+//! and a folder for each kind of file, such as `scenes` and `threads`. An id leaves the kind
+//! out: the scene `show/episode-1/s1-shed` is `show/scenes/episode-1/s1-shed.mdx`.
 //!
 //! A scene's file name is only a name: other files point to it, so it never changes. The
 //! order of the script is in each file's `sceneNumber`, and its place in the series in
@@ -21,13 +25,16 @@ pub struct SceneFile {
     pub id: String,
     pub title: String,
     pub number: u32,
-    /// `episode-1`
+    /// `episode-1`, or nothing in a film.
     pub episode: String,
     pub raw: String,
 }
 
-/// The order of a series: each scene's id with its episode.
+/// The order of a script: each scene's id with its episode, which is empty in a film.
 pub type Order = Vec<(String, String)>;
+
+/// What a scene is called until it gets a title.
+pub const NEW_SCENE: &str = "New scene";
 
 pub enum Saved {
     Yes(String),
@@ -64,6 +71,19 @@ fn replace_file(path: &Path, text: &str) -> io::Result<()> {
     done
 }
 
+/// Where something is in the folder with the scripts: its id with the kind after the script.
+fn inside(kind: &str, id: &str) -> String {
+    match id.split_once('/') {
+        Some((project, rest)) => format!("{project}/{kind}/{rest}"),
+        None => format!("{id}/{kind}"),
+    }
+}
+
+/// A file as the panel names it.
+fn shown(kind: &str, id: &str) -> String {
+    format!("src/content/scripts/{}", inside(kind, id))
+}
+
 /// A title as part of a file name.
 fn slug(title: &str) -> String {
     let plain: String = title
@@ -81,44 +101,58 @@ fn slug(title: &str) -> String {
 }
 
 impl Library {
-    /// Opens the wReady folder. Fails when there are no scenes in it.
+    /// Opens the wReady folder. Fails when there are no scripts in it.
     pub fn open(root: PathBuf) -> Result<Library> {
         let library = Library(root, Arc::default());
-        fs::read_dir(library.scenes())
-            .with_context(|| format!("There are no scenes in {}", library.0.display()))?;
+        fs::read_dir(library.scripts_folder())
+            .with_context(|| format!("There are no scripts in {}", library.0.display()))?;
         Ok(library)
     }
 
     fn lock(&self) -> MutexGuard<'_, ()> {
         self.1.lock().unwrap_or_else(PoisonError::into_inner)
     }
-    fn scenes(&self) -> PathBuf {
-        self.0.join("src/content/scenes")
+    fn scripts_folder(&self) -> PathBuf {
+        self.0.join("src/content/scripts")
+    }
+    /// Where something of one kind is. With only the name of a script, the folder of that kind.
+    fn place(&self, kind: &str, id: &str) -> PathBuf {
+        self.scripts_folder().join(inside(kind, id))
     }
     fn file(&self, id: &str) -> PathBuf {
-        self.scenes().join(format!("{id}.mdx"))
+        self.place("scenes", &format!("{id}.mdx"))
     }
     fn deleted(&self, id: &str) -> PathBuf {
         self.0.join(".backups/deleted").join(format!("{id}.mdx"))
     }
 
-    /// The projects that have scenes.
-    pub fn projects(&self) -> Vec<String> {
-        let entries = fs::read_dir(self.scenes()).into_iter().flatten().flatten();
-        let mut names: Vec<String> = entries
-            .filter(|entry| entry.path().is_dir())
+    /// The scripts that have scenes, each with its title, by title.
+    pub fn scripts(&self) -> Vec<(String, String)> {
+        fn has_scene(folder: &Path) -> bool {
+            let entries = fs::read_dir(folder).into_iter().flatten().flatten();
+            entries
+                .map(|entry| entry.path())
+                .any(|path| has_scene(&path) || path.extension().is_some_and(|end| end == "mdx"))
+        }
+        let entries = fs::read_dir(self.scripts_folder());
+        let mut scripts: Vec<(String, String)> = entries
+            .into_iter()
+            .flatten()
+            .flatten()
             .filter_map(|entry| entry.file_name().into_string().ok())
+            .filter(|project| has_scene(&self.place("scenes", project)))
+            .map(|project| (project.clone(), self.title(&project)))
             .collect();
-        names.sort();
-        names
+        scripts.sort_by_key(|(_, title)| title.to_lowercase());
+        scripts
     }
 
-    pub fn project_title(&self, project: &str) -> String {
+    pub fn title(&self, project: &str) -> String {
         ["mdx", "md"]
             .iter()
             .find_map(|end| {
-                let path = self.0.join(format!("src/content/projects/{project}.{end}"));
-                let raw = fs::read_to_string(path).ok()?;
+                let path = self.scripts_folder().join(project);
+                let raw = fs::read_to_string(path.join(format!("about.{end}"))).ok()?;
                 field(split_file(&raw).0, "title")
             })
             .unwrap_or_else(|| project.to_string())
@@ -133,7 +167,7 @@ impl Library {
     }
 
     fn collect(&self, folder: &str, scenes: &mut Vec<SceneFile>) -> Result<()> {
-        for entry in fs::read_dir(self.scenes().join(folder))? {
+        for entry in fs::read_dir(self.place("scenes", folder))? {
             let entry = entry?;
             let name = entry.file_name().to_string_lossy().into_owned();
             if name.starts_with('.') {
@@ -235,7 +269,7 @@ impl Library {
         Ok(replace_file(&self.file(id), next)?)
     }
 
-    /// Keeps the first version of the day of a file in `src/content/<kind>`.
+    /// Keeps the first version of the day of a file.
     fn back_up(&self, kind: &str, name: &str, current: &str) -> Result<()> {
         let folder = self.0.join(".backups").join(kind).join(today());
         let backup = folder.join(name);
@@ -292,7 +326,59 @@ impl Library {
         Ok(())
     }
 
-    /// Creates a scene's file and returns its id.
+    /// Starts a script with one empty scene and returns its name. A series starts with its
+    /// first episode; a film has none.
+    pub fn new_script(&self, title: &str, series: bool) -> Result<String> {
+        let project = slug(title);
+        let folder = self.scripts_folder().join(&project);
+        match fs::create_dir(&folder) {
+            Err(error) if error.kind() == ErrorKind::AlreadyExists => {
+                anyhow::bail!("there is a script with this name already")
+            }
+            made => made?,
+        }
+        let kind = if series {
+            "screenplay-series"
+        } else {
+            "standalone-film"
+        };
+        let about = format!("---\ntitle: {}\ntype: \"{kind}\"\n---\n", quoted(title));
+        fs::write(folder.join("about.mdx"), about)?;
+        if series {
+            self.new_episode(&project, &Order::new())?;
+        } else {
+            self.create(&project, "", 1, NEW_SCENE, "INT.")?;
+        }
+        Ok(project)
+    }
+
+    /// Adds an episode with one empty scene after the last one. Returns the scene's id and
+    /// the episode.
+    pub fn new_episode(&self, project: &str, order: &Order) -> Result<(String, String)> {
+        let numbers = order
+            .iter()
+            .filter_map(|(_, episode)| episode.strip_prefix("episode-")?.parse::<u32>().ok());
+        let number = numbers.max().unwrap_or(0) + 1;
+        let episode = format!("episode-{number}");
+        let file = self.place("episodes", &format!("{project}/{episode}.mdx"));
+        fs::create_dir_all(file.parent().unwrap_or(&self.0))?;
+        match fs::File::create_new(file) {
+            Ok(mut file) => file.write_all(
+                format!(
+                    "---\ntitle: \"Episode {number}\"\nproject: {}\nepisodeNumber: {number}\n---\n",
+                    quoted(project)
+                )
+                .as_bytes(),
+            )?,
+            // Its scenes were deleted earlier
+            Err(error) if error.kind() == ErrorKind::AlreadyExists => {}
+            Err(error) => return Err(error.into()),
+        }
+        let scene = self.create(project, &episode, order.len() as u32 + 1, NEW_SCENE, "INT.")?;
+        Ok((scene, episode))
+    }
+
+    /// Creates a scene's file and returns its id. A film's scenes are in no episode.
     pub fn create(
         &self,
         project: &str,
@@ -303,7 +389,9 @@ impl Library {
     ) -> Result<String> {
         let heading = heading.to_uppercase();
         let (place, time) = heading_facts(&heading);
-        let text = [
+        let episode_line = (!episode.is_empty())
+            .then(|| format!("episode: {}", quoted(&format!("{project}/{episode}"))));
+        let lines = [
             "---".to_string(),
             format!("project: {}", quoted(project)),
             format!("title: {}", quoted(title)),
@@ -312,16 +400,19 @@ impl Library {
             "location: []".to_string(),
             format!("timeOfDay: {}", quoted(time.as_deref().unwrap_or("DAY"))),
             format!("intOrExt: {}", quoted(place.as_deref().unwrap_or("INT"))),
-            format!("episode: {}", quoted(&format!("{project}/{episode}"))),
+        ];
+        let end = [
             "characters: []".to_string(),
             "status: \"first-draft\"".to_string(),
             "---".to_string(),
             format!("s-{heading}\n"),
-        ]
-        .join("\n");
+        ];
+        let lines: Vec<String> = lines.into_iter().chain(episode_line).chain(end).collect();
+        let text = lines.join("\n");
         let name = format!("s{number}-{}", slug(title));
         let folder = format!("{project}/{episode}");
-        fs::create_dir_all(self.scenes().join(&folder))?;
+        let folder = folder.trim_end_matches('/');
+        fs::create_dir_all(self.place("scenes", folder))?;
         for extra in 1.. {
             let id = match extra {
                 1 => format!("{folder}/{name}"),
@@ -366,7 +457,7 @@ impl Library {
                     person.id = id;
                     notes.people.push(person);
                 }
-                Err(_) => notes.problems.push(format!("characters/{id}")),
+                Err(_) => notes.problems.push(shown("characters", &id)),
             }
         }
         for (id, front) in self.fronts("threads", project, &mut notes.problems, &mut notes.spares) {
@@ -375,7 +466,7 @@ impl Library {
                     thread.id = id;
                     notes.threads.push(thread);
                 }
-                Err(_) => notes.problems.push(format!("threads/{id}")),
+                Err(_) => notes.problems.push(shown("threads", &id)),
             }
         }
         notes
@@ -409,7 +500,7 @@ impl Library {
         let _lock = self.lock();
         let raw = threads::create(project, title, character);
         let raw = threads::edit(&raw, &Change::Add(moment))?;
-        let folder = self.0.join("src/content/threads").join(project);
+        let folder = self.place("threads", project);
         fs::create_dir_all(&folder)?;
         let path = folder.join(format!("{}.md", slug(title)));
         let mut file = match fs::File::create_new(path) {
@@ -427,8 +518,7 @@ impl Library {
             .iter()
             .find_map(|end| {
                 let name = format!("{id}.{end}");
-                let raw =
-                    fs::read_to_string(self.0.join("src/content/threads").join(&name)).ok()?;
+                let raw = fs::read_to_string(self.place("threads", &name)).ok()?;
                 Some((name, raw.replace("\r\n", "\n")))
             })
             .context("the thread's file can't be read")
@@ -436,13 +526,10 @@ impl Library {
 
     fn write_thread(&self, name: &str, current: &str, next: &str) -> Result<()> {
         self.back_up("threads", name, current)?;
-        Ok(replace_file(
-            &self.0.join("src/content/threads").join(name),
-            next,
-        )?)
+        Ok(replace_file(&self.place("threads", name), next)?)
     }
 
-    /// The facts at the top of every file in a folder of `src/content`, by the file's id.
+    /// The facts at the top of every file of one kind, by the file's id.
     fn fronts(
         &self,
         kind: &str,
@@ -450,7 +537,7 @@ impl Library {
         problems: &mut Vec<String>,
         spares: &mut Vec<String>,
     ) -> Vec<(String, String)> {
-        let entries = fs::read_dir(self.0.join("src/content").join(kind).join(folder));
+        let entries = fs::read_dir(self.place(kind, folder));
         let mut found = Vec::new();
         for entry in entries.into_iter().flatten().flatten() {
             let name = entry.file_name().to_string_lossy().into_owned();
@@ -463,7 +550,7 @@ impl Library {
             } else if let Some(name) = name.strip_suffix(".mdx").or(name.strip_suffix(".md")) {
                 let id = format!("{folder}/{name}");
                 if name.contains(SPARE) {
-                    spares.push(format!("{kind}/{id}"));
+                    spares.push(shown(kind, &id));
                     continue;
                 }
                 match fs::read_to_string(path) {
@@ -472,7 +559,7 @@ impl Library {
                         let raw = raw.replace("\r\n", "\n");
                         found.push((id, threads::facts(&raw).to_string()));
                     }
-                    Err(_) => problems.push(format!("{kind}/{id}")),
+                    Err(_) => problems.push(shown(kind, &id)),
                 }
             }
         }
@@ -493,7 +580,8 @@ impl Library {
                 })
                 .sum()
         }
-        count(&self.0.join("src/content/beats"), id)
+        let project = id.split('/').next().unwrap_or_default();
+        count(&self.place("beats", project), id)
     }
 }
 
@@ -515,7 +603,7 @@ pub mod tests {
         let root = std::env::temp_dir().join(format!("wready-{name}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
         for (episode, name, number) in [(1, "shed", 1), (1, "barn", 2), (2, "field", 3)] {
-            let folder = root.join(format!("src/content/scenes/show/episode-{episode}"));
+            let folder = root.join(format!("src/content/scripts/show/scenes/episode-{episode}"));
             fs::create_dir_all(&folder).unwrap();
             let raw = format!(
                 "---\ntitle: \"{name}\"\nsceneNumber: {number}\nepisode: \"show/episode-{episode}\"\n---\n\na-One.\n"
@@ -537,6 +625,44 @@ pub mod tests {
     }
 
     #[test]
+    fn a_new_series_starts_with_an_episode_and_a_film_without() {
+        let (root, library) = sample("scripts");
+        assert_eq!(
+            library.new_script("Roof \"Dust\"", true).unwrap(),
+            "roof-dust"
+        );
+        assert_eq!(library.new_script("A Film", false).unwrap(), "a-film");
+        let names = [
+            ("a-film", "A Film"),
+            ("roof-dust", "Roof \"Dust\""),
+            ("show", "show"),
+        ];
+        let names = names.map(|(id, title)| (id.to_string(), title.to_string()));
+        assert_eq!(library.scripts(), names);
+        assert!(library.new_script("A film!", true).is_err());
+
+        let film = library.list("a-film").unwrap();
+        assert_eq!(film.len(), 1);
+        assert_eq!(film[0].id, "a-film/s1-new-scene");
+        assert!(film[0].episode.is_empty() && !film[0].raw.contains("episode"));
+
+        let order: Order = vec![(
+            "roof-dust/episode-1/s1-new-scene".into(),
+            "episode-1".into(),
+        )];
+        let (scene, episode) = library.new_episode("roof-dust", &order).unwrap();
+        assert_eq!(scene, "roof-dust/episode-2/s2-new-scene");
+        assert_eq!(episode, "episode-2");
+        let series = library.list("roof-dust").unwrap();
+        let episodes: Vec<&str> = series.iter().map(|s| s.episode.as_str()).collect();
+        assert_eq!(episodes, ["episode-1", "episode-2"]);
+        let folder = root.0.join("src/content/scripts/roof-dust");
+        assert!(folder.join("episodes/episode-2.mdx").exists());
+        // The first script is as it was
+        assert_eq!(library.list("show").unwrap().len(), 3);
+    }
+
+    #[test]
     fn saving_keeps_the_first_version_of_the_day_and_refuses_a_stale_save() {
         let (root, library) = sample("save");
         let scene = library.list("show").unwrap().remove(0);
@@ -555,7 +681,7 @@ pub mod tests {
             .join("show/episode-1/s1-shed.mdx");
         assert_eq!(fs::read_to_string(backup).unwrap(), scene.raw);
         // Nothing but the scenes is left in the folder
-        let folder = root.0.join("src/content/scenes/show/episode-1");
+        let folder = root.0.join("src/content/scripts/show/scenes/episode-1");
         assert_eq!(fs::read_dir(folder).unwrap().count(), 2);
     }
 

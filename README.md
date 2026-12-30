@@ -20,19 +20,21 @@ It is not a CMS. It is not a public-facing blog. It is a structured writing envi
 
 ## Writing a Script
 
-There are two editors for the same scene files, and wReady Script is also an Android app. Use any of them: they notice each other's changes.
+Each script has one folder with everything that belongs to it: `src/content/scripts/<script>/`. There are *Her Majesty's Displeasure* and *Roofdust*. There are two editors for the same scene files, and wReady Script is also an Android app. Use any of them: they notice each other's changes.
 
 ### wReady Script, the desktop app
 
 Open **wReady Script** from the app menu. It opens where you left off, as one continuous screenplay, with a button for each episode and **All** for the whole series.
 
-- Everything saves as you type, into the scene files in `src/content/scenes/`. Only the lines you change are rewritten. Closing the window saves first.
+- Click the script's title at the top left for the list of scripts. Pick another one to open it where you left it, or choose **New script** and say whether it is a series or one film. A film has no episodes.
+- **Add an episode**, under the list of scenes, adds one at the end of a series with an empty scene in it.
+- Everything saves as you type, into the scene files in the script's `scenes` folder. Only the lines you change are rewritten. Closing the window saves first.
 - **Enter** starts the next line, **Tab** changes what kind of line it is, and so do the buttons in the bar. `INT.`, `EXT.`, `CUT TO:` and an opening bracket under a name are recognised as you type.
 - **Ctrl+Z** and **Ctrl+Shift+Z** undo and redo.
 - **Rename**, **Move**, **Add scene after** and **Delete** are above each scene. The later scenes are renumbered. A move or a delete can be undone with the button in the message; a deleted scene's file is kept in `.backups/deleted/`.
 - A scene's file name never changes, because beats point to it. The order is in each file's `sceneNumber`, and the episode in `episode`.
 - The panel to the right of the page follows the cursor. It shows:
-  - the character you are writing dialogue for: their lines in this scene, in each episode and in the series, the scenes before and after this one where they speak, and who they share the most scenes with. Each time a character speaks counts as one line. `(V.O.)` and `(CONT'D)` don't matter, and the names come from `dialogue_name` and `name` in `src/content/characters/`;
+  - the character you are writing dialogue for: their lines in this scene, in each episode and in the series, the scenes before and after this one where they speak, and who they share the most scenes with. Each time a character speaks counts as one line. `(V.O.)` and `(CONT'D)` don't matter, and the names come from `dialogue_name` and `name` in the script's `characters` folder;
   - everyone else's lines in the scene;
   - the threads the scene touches, and the character's other open threads, with the scenes before and after this one that touch each of them. Click a thread to read its notes, or a scene number to go there.
   - what the scene does to a thread can be set here: **Add a thread** (an existing one or a new one), **add to this scene** on an open thread, and **Change** inside a thread, which also has **Remove**. Escape closes the form and puts the cursor back in the script. A removal can be undone with the button in the message.
@@ -44,7 +46,7 @@ Open **wReady Script** from the app menu. It opens where you left off, as one co
 
 Install or update it with `scripts/install-script-editor`, or `scripts/install-script-editor --to laptop` for another computer. It needs Rust to build and `webkit2gtk4.1` to run. It reads the wReady folder in `~/Projects`, or the one in `WREADY_DIR`.
 
-Each thread is a file in `src/content/threads/<project>/`. Its `scenes` list says what a scene does to it: `setup`, `opens`, `advances`, `closes`, `reopens` or `dormant`, with the name of the beat and a note. A thread's title, description and payoff are written in its file. Edits to these files show in the panel when you return to the window.
+Each thread is a file in the script's `threads` folder. Its `scenes` list says what a scene does to it: `setup`, `opens`, `advances`, `closes`, `reopens` or `dormant`, with the name of the beat and a note. A thread's title, description and payoff are written in its file. Edits to these files show in the panel when you return to the window.
 
 The code is in `script-editor/`: Rust with Dioxus, except the typing area in `src/editor.js`. Run its tests there with `cargo test`.
 
@@ -52,7 +54,7 @@ The code is in `script-editor/`: Rust with Dioxus, except the typing area in `sr
 
 The same app, laid out for a phone. It works on its own copy of the script, in the `wReady` folder of the phone's storage, so it needs no connection.
 
-- Tap the scene's name at the top for the list of scenes, the episodes and **Save a PDF of what's in view** (in Downloads). Tap **Threads** for what the desktop app has in its panel. The back button closes either one.
+- Tap the scene's name at the top for the list of scenes, the episodes, the script's title (which opens the list of scripts) and **Save a PDF of what's in view** (in Downloads). Tap **Threads** for what the desktop app has in its panel. The back button closes either one.
 - While you type, the kinds of line, **Undo** and **Redo** are in a row above the keyboard.
 - It saves as you type and when you leave the app, and shows changes from elsewhere when you come back.
 - When a scene was changed on two devices before they could sync, Syncthing keeps both versions. The scene list says "two versions" and a banner above the scene lets you choose. The other one is kept in `.backups/versions/<date>/`. The desktop app does the same.
@@ -66,7 +68,7 @@ Building needs the Android tools in `~/Android/Sdk`, Java 25, `dx` (Dioxus) and 
 Open **wReady** from the app menu (or run `scripts/open-writer`). It starts the app on this computer if needed and opens the script editor at `http://localhost:5185/write/her-majestys-displeasure/episode-1`.
 
 - `/write/<project>/<episode>` shows one episode as a continuous screenplay; `/write/<project>` shows the whole series.
-- Everything saves as you type, into the scene files in `src/content/scenes/`. Only the lines you change are rewritten.
+- Everything saves as you type, into the scene files in the script's `scenes` folder. Only the lines you change are rewritten.
 - **Enter** starts the next line, **Tab** changes what kind of line it is, and so do the buttons in the bar. `INT.`, `EXT.`, `CUT TO:` and an opening bracket under a name are recognised as you type.
 - **Ctrl+Z** and **Ctrl+Shift+Z** undo and redo.
 - **Print / PDF** gives a US-letter screenplay with a title page and page numbers.
@@ -87,7 +89,6 @@ writty/
 │   ├── beat-breakdown-guide.md
 │   ├── plot-breakdown-gpt.md
 │   └── plots.md
-├── cut-scenes/                 # Scenes that were taken out of a script, kept in full
 ├── public/
 │   └── fonts/                  # Atkinson Hyperlegible (regular + bold)
 ├── script-editor/              # wReady Script, the desktop and Android app (Rust)
@@ -111,19 +112,23 @@ writty/
     │   ├── chords/             # Chord analyser + creation form
     │   └── filters/            # Alpine.js-powered filter components
     ├── content/                # All MDX content, organised by collection
-    │   ├── beats/              # Scene beat breakdowns (per project, per scene)
-    │   ├── scenes/             # Screenplay scenes
-    │   ├── episodes/           # Episode entries
-    │   ├── characters/         # Character profiles
-    │   ├── locations/          # Location entries
+    │   ├── scripts/            # One folder per script, such as her-majestys-displeasure/ and roofdust/
+    │   │   └── <script>/
+    │   │       ├── about.mdx   # The script's title, kind and notes (the `projects` collection)
+    │   │       ├── scenes/     # Screenplay scenes
+    │   │       ├── episodes/   # Episode entries
+    │   │       ├── characters/ # Character profiles
+    │   │       ├── locations/  # Location entries
+    │   │       ├── plots/      # Plot-level story structures
+    │   │       ├── beats/      # Scene beat breakdowns
+    │   │       ├── threads/    # What runs through several scenes, shown in wReady Script
+    │   │       └── cut-scenes/ # Scenes that were taken out of the script, kept in full
     │   ├── songs/              # Song entries with chord and structure data
     │   ├── chords/             # Individual chord voicings
     │   ├── albums/             # Album entries
     │   ├── poems/              # Poems
     │   ├── short-stories/      # Short stories
     │   ├── blog/               # Blog posts
-    │   ├── plots/              # Plot-level story structures
-    │   ├── threads/            # What runs through several scenes, shown in wReady Script
     │   ├── actors/             # Actor profiles (TMDB-enriched)
     │   └── reviews/            # Reviews
     ├── pages/                  # Astro file-based routing
@@ -139,7 +144,7 @@ writty/
 
 ## Content Collections
 
-All content lives in `src/content/` as `.mdx` files. Schemas are defined in `src/content.config.ts` using Zod. Display metadata (card labels, icons, link patterns) is configured separately in `src/collections.config.ts`.
+All content lives in `src/content/` as `.mdx` files. Screenplays are grouped by script, in `src/content/scripts/<script>/`; a file's ID leaves out the folder for its kind, so `roofdust/scenes/episode-1/s1-new-scene.mdx` is the scene `roofdust/episode-1/s1-new-scene`. Schemas are defined in `src/content.config.ts` using Zod. Display metadata (card labels, icons, link patterns) is configured separately in `src/collections.config.ts`.
 
 ### Screenplay Collections
 
@@ -239,11 +244,10 @@ ALLOW_CHORD_WRITE=true    # Enable chord/song form file writing (default: false)
 
 ---
 
-## Current Project: Her Majesty's Displeasure
+## The Scripts
 
-The primary creative project in this workbench is *Her Majesty's Displeasure* — a six-part limited series screenplay. It is a dark political satire set in the late 1960s, following a fictional MI5 operation to surveil John Lennon.
-
-All scenes, beats, characters, locations, and episodes for this project live under their respective collections. Beat breakdowns follow the rules defined in `context/beat-breakdown-guide.md`.
+- *Her Majesty's Displeasure*: a six-part limited series. It is a dark political satire set in the late 1960s, following a fictional MI5 operation to surveil John Lennon. Beat breakdowns follow the rules defined in `context/beat-breakdown-guide.md`.
+- *Roofdust*: a serial, episodic dramedy about a roofing crew. The cartoon, its scene scripts with camera moves and poses, and the full notes on the characters are in the separate Roofdust repo (`~/Roofdust`).
 
 ---
 

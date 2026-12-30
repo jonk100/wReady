@@ -10,7 +10,7 @@ use serde::Deserialize;
 
 use crate::blocks::{Block, Kind};
 
-/// A file in `src/content/characters`.
+/// A file in a script's `characters` folder.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct Person {
     /// `project/band/john-lennon`: its path without the ending.
@@ -40,7 +40,7 @@ impl Names {
     }
 }
 
-/// A file in `src/content/threads`: something that runs through several scenes.
+/// A file in a script's `threads` folder: something that runs through several scenes.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct Thread {
     #[serde(skip)]
