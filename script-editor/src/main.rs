@@ -9,6 +9,8 @@ mod blocks;
 mod files;
 mod insight;
 mod pages;
+mod profiles;
+mod shelf;
 mod state;
 mod threads;
 mod view;

@@ -9,6 +9,7 @@ use std::collections::{BTreeSet, HashMap};
 use serde::Deserialize;
 
 use crate::blocks::{Block, Kind};
+use crate::profiles::Profile;
 
 /// A file in a script's `characters` folder.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -116,6 +117,8 @@ impl Effect {
 pub struct Notes {
     pub people: Vec<Person>,
     pub threads: Vec<Thread>,
+    /// The profiles of the characters and the locations, by name.
+    pub profiles: Vec<Profile>,
     pub problems: Vec<String>,
     /// Second versions of files, made when two devices changed the same one.
     pub spares: Vec<String>,
@@ -141,6 +144,8 @@ pub struct Insight {
     pub speaker: Option<Speaker>,
     /// Everyone who speaks in the scene with their lines in it, most first.
     pub voices: Vec<(String, usize)>,
+    /// The same people, each with their file if there is one.
+    pub cast: Vec<(String, Option<String>)>,
     /// The threads this scene touches.
     pub threads: Vec<ThreadHere>,
     /// The speaker's other threads that are under way.
@@ -400,9 +405,15 @@ pub fn look(scenes: &[SceneLines], notes: &Notes, id: &str, line: usize) -> Insi
             waiting.push(found);
         }
     }
+    let here_now = named(&|who| lines(here, who));
+    let file_of = |name: &String| {
+        let voice = voices.voices.iter().find(|(_, other)| other == name);
+        (name.clone(), voice.and_then(|(file, _)| file.clone()))
+    };
     Insight {
         speaker,
-        voices: named(&|who| lines(here, who)),
+        cast: here_now.iter().map(|(name, _)| file_of(name)).collect(),
+        voices: here_now,
         threads,
         waiting,
     }
@@ -487,6 +498,7 @@ mod tests {
             thread
         });
         let notes = Notes {
+            profiles: Vec::new(),
             people: people(),
             threads: threads.to_vec(),
             problems: Vec::new(),

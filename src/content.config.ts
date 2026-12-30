@@ -221,11 +221,14 @@ const characters = defineCollection({
     themes: z.array(reference("themes")).default([]),
     dialogue_name: z.union([z.string(), z.array(z.string())]).optional(),
     character_type: z.enum(["historical_figure", "fictional", "composite"]).optional(),
-    age: z.object({
-      act_1: z.number().optional(),
-      act_2: z.number().optional(),
-      act_3: z.number().optional(),
-    }).optional(),
+    age: z.union([
+      z.number(),
+      z.object({
+        act_1: z.number().optional(),
+        act_2: z.number().optional(),
+        act_3: z.number().optional(),
+      }),
+    ]).optional(),
     occupation: z.string().optional(),
     description: z.string().optional(),
     first_appearance: reference("scenes").optional(),

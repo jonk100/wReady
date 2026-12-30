@@ -195,7 +195,7 @@ Characters scoped to a project. Referenced by scenes and chapters via their `cha
 - `themes` — Array of theme references
 - `dialogue_name` — Name(s) used in dialogue generation (can be array for aliases)
 - `character_type` — "historical_figure", "fictional", or "composite"
-- `age` — Object with `act_1`, `act_2`, `act_3` age fields (optional)
+- `age` — A number, or an object with an age in `act_1`, `act_2` and `act_3` (optional)
 - `occupation` — Character's occupation
 - `description` — Physical/personal description
 - `first_appearance` — Scene reference where character first appears (optional)

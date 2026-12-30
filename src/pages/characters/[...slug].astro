@@ -84,7 +84,9 @@ const characterSlug = characterId;
         
         {character.data.age && (
           <span class="age">
-            Age: {character.data.age.act_1 || 'Unknown'} (Act 1)
+            Age: {typeof character.data.age === "number"
+              ? character.data.age
+              : `${character.data.age.act_1 || "Unknown"} (Act 1)`}
           </span>
         )}
       </div>

@@ -4,6 +4,7 @@ use dioxus::prelude::*;
 
 use crate::blocks::Kind;
 use crate::insight::{Effect, Moment, Place, Speaker, ThreadHere};
+use crate::shelf::Profiles;
 use crate::state::{App, Drawer, Form, Health, Mark, Marking, Row, episode_name};
 
 const KINDS: [(Kind, &str, &str); 6] = [
@@ -88,6 +89,7 @@ fn Editor(app: Same) -> Element {
         SceneList {}
         Script {}
         Beside {}
+        Profiles {}
         Message {}
     }
 }
@@ -195,8 +197,14 @@ fn Episodes() -> Element {
                 button {
                     r#type: "button",
                     aria_pressed: episode == view,
+                    aria_label: "{name}",
                     onclick: move |_| app.show(episode.clone()),
-                    "{name}"
+                    if let Some(number) = name.strip_prefix("Episode ") {
+                        span { class: "bar-word", "Episode " }
+                        "{number}"
+                    } else {
+                        "{name}"
+                    }
                 }
             }
         }
@@ -251,6 +259,7 @@ fn Bar() -> Element {
             }
             span { class: "bar-pages", title: "Printed pages, without the title page", "{pages}" }
             button { r#type: "button", class: "bar-pdf", title: "Save a PDF in Downloads and open it (Ctrl+P)", onclick: move |_| app.pdf(), "PDF" }
+            button { r#type: "button", class: "bar-people", aria_expanded: app.shelf.read().is_some(), onclick: move |_| app.list_profiles(), "Characters" }
             span { class: "bar-status", role: "status", "data-state": state, "{status}" }
             button { r#type: "button", class: "on-phone", onclick: move |_| drawer.set(Some(Drawer::Beside)), "Threads" }
         }
@@ -416,7 +425,7 @@ fn SceneLabel(row: Row, renaming: bool) -> Element {
 
 /// What was typed in a box of a form. The boxes keep their own text until then: sending each
 /// letter to Rust and back loses some when typing fast.
-fn typed(event: &Event<FormData>, name: &str) -> String {
+pub fn typed(event: &Event<FormData>, name: &str) -> String {
     match event.get_first(name) {
         Some(FormValue::Text(text)) => text,
         _ => String::new(),
@@ -424,23 +433,21 @@ fn typed(event: &Event<FormData>, name: &str) -> String {
 }
 
 /// Puts the keyboard in a form that just appeared.
-fn focus(event: Event<MountedData>) {
+pub fn focus(event: Event<MountedData>) {
     spawn(async move {
         let _ = event.set_focus(true).await;
     });
 }
 
-/// Scrolls just far enough to see all of it.
-fn show(event: Event<MountedData>) {
+/// Scrolls just far enough to see all of a form that just appeared.
+pub fn show(_: Event<MountedData>) {
     spawn(async move {
         // After the first box of the form got the keyboard, which scrolls too
         tokio::time::sleep(std::time::Duration::from_millis(60)).await;
-        let options = ScrollToOptions {
-            behavior: ScrollBehavior::Instant,
-            vertical: ScrollLogicalPosition::Nearest,
-            ..Default::default()
-        };
-        let _ = event.scroll_to_with_options(options).await;
+        // Dioxus scrolls to the top of it, whatever it is asked
+        document::eval(
+            "[...document.querySelectorAll('.mark-form')].at(-1)?.scrollIntoView({ block: 'nearest' })",
+        );
     });
 }
 
@@ -531,6 +538,11 @@ fn Beside() -> Element {
         .iter()
         .filter(|(other, _)| Some(other) != name.as_ref());
     let others: Vec<_> = others.cloned().collect();
+    let cast = insight.cast.clone();
+    let file_of = move |name: &String| {
+        let known = cast.iter().find(|(other, _)| other == name);
+        known.and_then(|(_, file)| file.clone())
+    };
     let mut form = app.marking;
     let here = app.at.read().as_ref().map(|at| at.id.clone());
     let scene = here.clone();
@@ -555,7 +567,9 @@ fn Beside() -> Element {
                 h2 { if name.is_some() { "Others in this scene" } else { "Lines in this scene" } }
                 dl {
                     for (name , lines) in others {
-                        dt { key: "{name}", "{name}" }
+                        dt { key: "{name}",
+                            Person { name: name.clone(), file: file_of(&name) }
+                        }
                         dd { "{lines}" }
                     }
                 }
@@ -592,6 +606,21 @@ fn Beside() -> Element {
     }
 }
 
+/// The name of someone who speaks. It opens their profile.
+#[component]
+fn Person(name: String, file: Option<String>) -> Element {
+    let app = use_context::<App>();
+    let title = if file.is_some() {
+        "Open their profile"
+    } else {
+        "Make a profile"
+    };
+    let cue = name.clone();
+    rsx! {
+        button { r#type: "button", title, onclick: move |_| app.open_character(&cue, file.clone()), "{name}" }
+    }
+}
+
 #[component]
 fn About(speaker: Speaker) -> Element {
     let company: Vec<String> = speaker
@@ -602,7 +631,9 @@ fn About(speaker: Speaker) -> Element {
     let company = company.join(", ");
     let film = speaker.episodes.iter().all(|(name, ..)| name.is_empty());
     rsx! {
-        h2 { class: "beside-name", "{speaker.name}" }
+        h2 { class: "beside-name",
+            Person { name: speaker.name.clone(), file: speaker.file.clone() }
+        }
         dl { title: "Each time a character speaks is one line",
             dt { "Lines in this scene" }
             dd { "{speaker.scene}" }

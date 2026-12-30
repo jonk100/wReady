@@ -1,6 +1,6 @@
 //! What the window knows, and everything it can do with it.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -16,6 +16,7 @@ use crate::blocks::{self, Block, From, Kind, Source};
 use crate::files::{Library, NEW_SCENE, Order, Saved, SceneFile};
 use crate::insight::{self, Insight, Moment, Notes, SceneLines};
 use crate::pages::{self, Part};
+use crate::profiles::{self, Change as Addition, Profile, Sort};
 use crate::threads::Change;
 
 const SAVE_DELAY: Duration = Duration::from_millis(700);
@@ -162,10 +163,11 @@ pub struct Notice {
 #[derive(Clone, PartialEq)]
 pub enum Undo {
     Scenes(EarlierOrder),
-    /// A thread's file as it was, and as it was left.
-    Thread {
+    /// The file of a thread or a profile as it was, if it was there, and as it was left.
+    File {
+        kind: &'static str,
         id: String,
-        back: String,
+        back: Option<String>,
         known: String,
     },
 }
@@ -195,6 +197,39 @@ pub enum Mark {
     Known(String),
     /// A new one with this title, for the character with this file.
     New(String, Option<String>),
+}
+
+/// The characters and locations, opened beside the script or over it on a phone.
+#[derive(Clone, PartialEq)]
+pub struct Shelf {
+    pub sort: Sort,
+    /// The profile that is open, or nothing for the list.
+    pub open: Option<String>,
+    pub adding: Option<Adding>,
+    pub done: Option<Done>,
+}
+
+/// What was just written in a profile.
+#[derive(Clone, PartialEq)]
+pub struct Done {
+    pub text: String,
+    /// The section it can be seen in.
+    pub section: Option<String>,
+    pub undo: Undo,
+}
+
+/// The form that is open in the shelf.
+#[derive(Clone, PartialEq)]
+pub enum Adding {
+    /// A new profile, with the name if it is known already.
+    Profile(String),
+    Quote,
+    Note,
+    Relationship,
+    /// A fact, with its key if it is chosen already.
+    Detail(Option<&'static str>),
+    /// All the text of one section.
+    Section(String),
 }
 
 /// What opens over the script. On a computer only the scripts do: the rest is always there.
@@ -238,6 +273,9 @@ pub struct App {
     pub moving: Signal<Option<String>>,
     pub marking: Signal<Option<Marking>>,
     pub drawer: Signal<Option<Drawer>>,
+    pub shelf: Signal<Option<Shelf>>,
+    /// Words typed in the forms of the shelf that aren't added yet, by form and box.
+    drafts: CopyValue<HashMap<String, String>>,
 }
 
 /// Runs work that belongs to the window. Work started with `spawn` ends when the button or
@@ -382,6 +420,8 @@ impl App {
             moving: Signal::new(None),
             marking: Signal::new(None),
             drawer: Signal::new(None),
+            shelf: Signal::new(None),
+            drafts: CopyValue::new(HashMap::new()),
         })
     }
 
@@ -540,6 +580,7 @@ impl App {
                 });
             }
             FromPage::Pdf => self.pdf(),
+            FromPage::Escape if self.shelf.peek().is_some() => self.shelf_back(),
             FromPage::Escape => {
                 let (mut moving, mut form) = (self.moving, self.form);
                 moving.set(None);
@@ -641,6 +682,7 @@ impl App {
             mut form,
             mut moving,
             mut marking,
+            mut shelf,
             ..
         } = self;
         own.set(project);
@@ -653,6 +695,7 @@ impl App {
         form.set(None);
         moving.set(None);
         marking.set(None);
+        shelf.set(None);
         self.remember_place();
         document::eval("scrollTo(0, 0)");
         self.load_all();
@@ -1135,11 +1178,18 @@ impl App {
     pub fn undo(self, undo: Undo) {
         match undo {
             Undo::Scenes(undo) => self.undo_order(undo),
-            Undo::Thread { id, back, known } => run(async move {
+            Undo::File {
+                kind,
+                id,
+                back,
+                known,
+            } => run(async move {
                 let mut notice = self.notice;
                 notice.set(None);
-                self.change_threads(move |library, _| library.unmark(&id, &known, &back))
-                    .await;
+                self.change_notes(move |library, _| {
+                    library.put_back(kind, &id, &known, back.as_deref())
+                })
+                .await;
             }),
         }
     }
@@ -1177,8 +1227,8 @@ impl App {
 
     /* ── Threads ── */
 
-    /// Changes thread files and shows the result.
-    async fn change_threads<T: Send + 'static>(
+    /// Changes the files of threads and profiles and shows the result.
+    async fn change_notes<T: Send + 'static>(
         self,
         work: impl FnOnce(&Library, &str) -> Result<T> + Send + 'static,
     ) -> Option<T> {
@@ -1201,14 +1251,14 @@ impl App {
             }
             Err(error) => error.to_string(),
         };
-        self.say(format!("The thread wasn't changed: {error}."));
+        self.say(format!("That wasn't changed: {error}."));
         None
     }
 
     /// Says what a scene does to a thread, in place of what it did before, if anything.
     pub fn mark(self, mark: Mark, was: Option<Moment>, now: Moment) {
         run(async move {
-            let done = self.change_threads(move |library, project| match (mark, was) {
+            let done = self.change_notes(move |library, project| match (mark, was) {
                 (Mark::New(title, character), _) => {
                     library.new_thread(project, &title, character.as_deref(), now)
                 }
@@ -1227,7 +1277,7 @@ impl App {
         run(async move {
             let thread = id.clone();
             let done = self
-                .change_threads(move |library, _| library.mark(&thread, &Change::Remove(was)))
+                .change_notes(move |library, _| library.mark(&thread, &Change::Remove(was)))
                 .await;
             let Some((back, known)) = done else {
                 return;
@@ -1236,7 +1286,12 @@ impl App {
             let mut notice = self.notice;
             notice.set(Some(Notice {
                 text: format!("Removed from “{title}”."),
-                undo: Some(Undo::Thread { id, back, known }),
+                undo: Some(Undo::File {
+                    kind: "threads",
+                    id,
+                    back: Some(back),
+                    known,
+                }),
             }));
         });
     }
@@ -1248,6 +1303,178 @@ impl App {
             marking.set(None);
             self.tell(json!({ "resume": true }));
         }
+    }
+
+    /* ── Characters and locations ── */
+
+    /// Opens or closes the list of characters and locations.
+    pub fn list_profiles(self) {
+        let mut shelf = self.shelf;
+        let open = shelf.peek().is_some();
+        shelf.set((!open).then_some(Shelf {
+            sort: Sort::Character,
+            open: None,
+            adding: None,
+            done: None,
+        }));
+    }
+
+    pub fn show_sort(self, sort: Sort) {
+        self.shelf_top();
+        let mut shelf = self.shelf;
+        shelf.set(Some(Shelf {
+            sort,
+            open: None,
+            adding: None,
+            done: None,
+        }));
+    }
+
+    /// Opens a character's profile, or the form for a new one if there is no file yet.
+    pub fn open_character(self, name: &str, file: Option<String>) {
+        self.show_sort(Sort::Character);
+        match file {
+            Some(id) => self.open_profile(Some(id)),
+            None => self.add(Some(Adding::Profile(profiles::as_name(name)))),
+        }
+    }
+
+    /// Scrolls the shelf up, for another page of it.
+    fn shelf_top(self) {
+        document::eval("document.querySelector('.shelf')?.scrollTo(0, 0)");
+    }
+
+    pub fn open_profile(self, id: Option<String>) {
+        self.shelf_top();
+        self.on_shelf(|shelf| {
+            shelf.open = id;
+            shelf.adding = None;
+            shelf.done = None;
+        });
+    }
+
+    /// Opens a form in the shelf, or closes the one that is open.
+    pub fn add(self, adding: Option<Adding>) {
+        self.on_shelf(|shelf| {
+            shelf.adding = adding;
+            shelf.done = None;
+        });
+    }
+
+    /// Closes the form, the profile or the shelf, whichever is on top.
+    pub fn shelf_back(self) {
+        let now = self.shelf.peek().clone();
+        match now {
+            Some(Shelf {
+                adding: Some(_), ..
+            }) => self.add(None),
+            Some(Shelf { open: Some(_), .. }) => self.open_profile(None),
+            Some(_) => self.close_shelf(),
+            None => {}
+        }
+    }
+
+    pub fn close_shelf(self) {
+        let mut shelf = self.shelf;
+        shelf.set(None);
+        self.tell(json!({ "resume": true }));
+    }
+
+    fn on_shelf(self, change: impl FnOnce(&mut Shelf)) {
+        let mut shelf = self.shelf;
+        if let Some(shelf) = shelf.write().as_mut() {
+            change(shelf);
+        }
+    }
+
+    /// What was typed in a box before the form was closed without adding it.
+    pub fn draft(self, key: &str) -> String {
+        self.drafts.peek().get(key).cloned().unwrap_or_default()
+    }
+    pub fn keep_draft(self, key: &str, text: String) {
+        let mut drafts = self.drafts;
+        drafts.write().insert(key.to_string(), text);
+    }
+    /// Forgets what was typed in the boxes of a form.
+    pub fn drop_drafts(self, form: &str) {
+        let mut drafts = self.drafts;
+        drafts.write().retain(|key, _| !key.starts_with(form));
+    }
+
+    /// Writes something in a profile. `form` is the start of the names of its drafts.
+    pub fn add_to_profile(self, profile: &Profile, change: Addition, form: String) {
+        let (sort, id) = (profile.sort, profile.id.clone());
+        let section = profiles::section_of(&change, profile);
+        let text = match (&change, &section) {
+            (Addition::Section { .. } | Addition::Detail { .. }, _) | (_, None) => "Saved.".into(),
+            (_, Some(section)) => format!("Added to {section}."),
+        };
+        run(async move {
+            let own = id.clone();
+            let done = self
+                .change_notes(move |library, _| library.edit_profile(sort, &own, &change))
+                .await;
+            // What was typed stays in the form when it couldn't be written
+            let Some((back, known)) = done else {
+                return;
+            };
+            self.drop_drafts(&form);
+            self.on_shelf(|shelf| {
+                if shelf.open.as_ref() != Some(&id) {
+                    return;
+                }
+                shelf.adding = None;
+                shelf.done = (back != known).then_some(Done {
+                    text,
+                    section,
+                    undo: Undo::File {
+                        kind: sort.folder(),
+                        id,
+                        back: Some(back),
+                        known,
+                    },
+                });
+            });
+        });
+    }
+
+    pub fn new_profile(self, sort: Sort, name: String, group: String) {
+        run(async move {
+            let done = self.change_notes(move |library, project| {
+                library.new_profile(project, sort, &name, &group)
+            });
+            let Some((id, known)) = done.await else {
+                return;
+            };
+            self.on_shelf(|shelf| {
+                shelf.open = Some(id.clone());
+                shelf.adding = None;
+                shelf.done = Some(Done {
+                    text: "Made.".into(),
+                    section: None,
+                    undo: Undo::File {
+                        kind: sort.folder(),
+                        id,
+                        back: None,
+                        known,
+                    },
+                });
+            });
+        });
+    }
+
+    /// Takes back what was just written in a profile.
+    pub fn undo_done(self, undo: Undo) {
+        self.on_shelf(|shelf| shelf.done = None);
+        self.undo(undo);
+    }
+
+    /// Chooses between the two versions of a profile that was changed on two devices.
+    pub fn choose_profile(self, sort: Sort, id: String, spare: bool) {
+        run(async move {
+            self.change_notes(move |library, _| library.choose_profile(sort, &id, spare))
+                .await;
+        });
     }
 
     /* ── PDF ── */

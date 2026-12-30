@@ -40,6 +40,12 @@ Open **wReady Script** from the app menu. It opens where you left off, as one co
   - what the scene does to a thread can be set here: **Add a thread** (an existing one or a new one), **add to this scene** on an open thread, and **Change** inside a thread, which also has **Remove**. Escape closes the form and puts the cursor back in the script. A removal can be undone with the button in the message.
 
   The panel needs a window at least 1350 pixels wide.
+- **Characters**, in the bar, opens the profiles of the script's characters and locations next to the page. Whoever speaks in the scene is at the top of the list, and a name in the panel opens that profile too. Someone who speaks but has no profile gets one with a click. In a profile:
+  - **Quote** keeps something they say, **Note** goes under Notes or under any other part of the profile, and **Relationship** is about another character. Each is added to its own section of the file (`## Quotes`, `## Notes`, `## Relationships`, or `## Key Relationships` if the file has that), which is made when it isn't there yet. More about the same relationship goes under the same name.
+  - **Detail** fills in a fact at the top of the file, and checks it: an age has to be a whole number up to 150. Click a fact to change it, or empty the box to take it away. **Something else…** adds any other detail to `## Details`.
+  - **Edit** under a section changes all of its text, and emptying it takes the section away.
+  - Everything can be undone right after with **Undo**. Only the lines that change are written. A form that is closed without **Cancel** keeps what was typed until the app closes.
+  - The first change to a profile each day keeps the earlier version in `.backups/characters/<date>/` or `.backups/locations/<date>/`. When two devices changed the same profile, it shows what only the other version has and asks which one to keep.
 - **PDF** (Ctrl+P) saves what is in view in Downloads and opens it: US Letter, a title page, page numbers, `(MORE)` and `(CONT'D)`, and `*italics*` and `**bold**`. The page count in the bar is the PDF's.
 - The first change to a scene each day keeps the earlier version in `.backups/scenes/<date>/`. Threads are kept the same way in `.backups/threads/<date>/`.
 - When a scene file changes elsewhere, such as on the other computer, the window shows the new text as soon as you return to it. If you both changed the same scene, it asks which version to keep.
@@ -54,7 +60,7 @@ The code is in `script-editor/`: Rust with Dioxus, except the typing area in `sr
 
 The same app, laid out for a phone. It works on its own copy of the script, in the `wReady` folder of the phone's storage, so it needs no connection.
 
-- Tap the scene's name at the top for the list of scenes, the episodes, the script's title (which opens the list of scripts) and **Save a PDF of what's in view** (in Downloads). Tap **Threads** for what the desktop app has in its panel. The back button closes either one.
+- Tap the scene's name at the top for the list of scenes, the episodes, the script's title (which opens the list of scripts) and **Save a PDF of what's in view** (in Downloads). Tap **Threads** for what the desktop app has in its panel, and **Characters** for the profiles of characters and locations. The back button closes what is open.
 - While you type, the kinds of line, **Undo** and **Redo** are in a row above the keyboard.
 - It saves as you type and when you leave the app, and shows changes from elsewhere when you come back.
 - When a scene was changed on two devices before they could sync, Syncthing keeps both versions. The scene list says "two versions" and a banner above the scene lets you choose. The other one is kept in `.backups/versions/<date>/`. The desktop app does the same.

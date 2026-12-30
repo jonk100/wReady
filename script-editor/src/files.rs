@@ -17,6 +17,7 @@ use anyhow::{Context, Result};
 
 use crate::blocks::{field, heading_facts, quoted, set_field, split_file, sync_heading};
 use crate::insight::{Moment, Notes, Person};
+use crate::profiles::{self, Profile, Sort};
 use crate::threads::{self, Change};
 
 #[derive(Debug, Clone, PartialEq)]
@@ -69,6 +70,34 @@ fn replace_file(path: &Path, text: &str) -> io::Result<()> {
         let _ = fs::remove_file(&draft);
     }
     done
+}
+
+/// Gives a changed text the line endings of the file it came from. Some of the older files
+/// have Windows line endings, or both kinds. Lines before and after the change keep theirs;
+/// new ones get the kind the file has most.
+fn same_line_ends(current: &str, next: &str) -> String {
+    let old: Vec<&str> = current.split_inclusive('\n').collect();
+    let new: Vec<&str> = next.split_inclusive('\n').collect();
+    let windows = old.iter().filter(|line| line.ends_with("\r\n")).count();
+    if windows == 0 {
+        return next.to_string();
+    }
+    let plain = |line: &str| line.trim_end_matches(['\r', '\n']).to_string();
+    let same = |(a, b): &(&&str, &&str)| plain(a) == plain(b);
+    let start = old.iter().zip(&new).take_while(same).count();
+    let most = old.len().min(new.len()) - start;
+    let end = old.iter().rev().zip(new.iter().rev());
+    let end = end.take_while(same).count().min(most);
+    let changed = new[start..new.len() - end].iter().map(|line| {
+        if windows * 2 > old.len() && line.ends_with('\n') {
+            plain(line) + "\r\n"
+        } else {
+            line.to_string()
+        }
+    });
+    let before = old[..start].iter().map(|line| line.to_string());
+    let after = old[old.len() - end..].iter().map(|line| line.to_string());
+    before.chain(changed).chain(after).collect()
 }
 
 /// Where something is in the folder with the scripts: its id with the kind after the script.
@@ -208,9 +237,8 @@ impl Library {
         fs::read_to_string(self.file(id)).with_context(|| format!("The file of {id} can't be read"))
     }
 
-    /// The spare versions of a scene.
-    fn spares(&self, id: &str) -> Vec<PathBuf> {
-        let file = self.file(id);
+    /// The spare versions of a file.
+    fn spares(&self, file: &Path) -> Vec<PathBuf> {
         let start = format!(
             "{}{SPARE}",
             file.file_stem().unwrap_or_default().to_string_lossy()
@@ -234,20 +262,15 @@ impl Library {
             return false;
         };
         let other = |path: &PathBuf| fs::read_to_string(path).is_ok_and(|raw| text(raw) != own);
-        self.spares(id).iter().any(other)
+        self.spares(&self.file(id)).iter().any(other)
     }
 
     /// Ends a choice between two versions of a scene. Both are kept in `.backups/versions/`.
     pub fn choose(&self, id: &str, spare: bool) -> Result<()> {
         let _lock = self.lock();
         let current = self.read_raw(id)?;
-        let spares = self.spares(id);
-        let folder = self.0.join(".backups/versions").join(today()).join(id);
-        fs::create_dir_all(&folder)?;
-        fs::write(
-            folder.join(format!("{}.mdx", jiff::Timestamp::now().as_millisecond())),
-            &current,
-        )?;
+        let spares = self.spares(&self.file(id));
+        let folder = self.keep_version(id, "mdx", &current)?;
         if spare && let Some(newest) = spares.last() {
             let raw = fs::read_to_string(newest)?;
             let body = split_file(&raw).1;
@@ -258,6 +281,15 @@ impl Library {
             fs::rename(&path, folder.join(path.file_name().unwrap_or_default()))?;
         }
         Ok(())
+    }
+
+    /// Keeps a version that may not be chosen, and returns the folder it is in.
+    fn keep_version(&self, id: &str, end: &str, current: &str) -> Result<PathBuf> {
+        let folder = self.0.join(".backups/versions").join(today()).join(id);
+        fs::create_dir_all(&folder)?;
+        let now = jiff::Timestamp::now().as_millisecond();
+        fs::write(folder.join(format!("{now}.{end}")), current)?;
+        Ok(folder)
     }
 
     /// Writes a scene. The first change of a day keeps the scene as it was in `.backups/`.
@@ -446,22 +478,35 @@ impl Library {
     /// The characters and the threads of a project.
     pub fn notes(&self, project: &str) -> Notes {
         let mut notes = Notes::default();
-        for (id, front) in self.fronts(
-            "characters",
-            project,
-            &mut notes.problems,
-            &mut notes.spares,
-        ) {
-            match serde_saphyr::from_str::<Person>(&front) {
-                Ok(mut person) => {
-                    person.id = id;
+        for sort in Sort::ALL {
+            let mut spares = Vec::new();
+            for (id, raw) in self.texts(sort.folder(), project, &mut notes.problems, &mut spares) {
+                let person = match sort {
+                    Sort::Character => {
+                        serde_saphyr::from_str::<Person>(threads::facts(&raw)).map(Some)
+                    }
+                    Sort::Location => Ok(None),
+                };
+                let (Ok(person), Ok(mut profile)) = (person, Profile::read(sort, &id, &raw)) else {
+                    notes.problems.push(shown(sort.folder(), &id));
+                    continue;
+                };
+                if let Some(mut person) = person {
+                    person.id.clone_from(&id);
                     notes.people.push(person);
                 }
-                Err(_) => notes.problems.push(shown("characters", &id)),
+                let start = format!("{}{SPARE}", shown(sort.folder(), &id));
+                if spares.iter().any(|spare| spare.starts_with(&start)) {
+                    profile.other = self.other_lines(sort.folder(), &id, &raw);
+                }
+                notes.profiles.push(profile);
             }
         }
-        for (id, front) in self.fronts("threads", project, &mut notes.problems, &mut notes.spares) {
-            match threads::read(&front) {
+        notes
+            .profiles
+            .sort_by_key(|profile| profile.name.to_lowercase());
+        for (id, raw) in self.texts("threads", project, &mut notes.problems, &mut notes.spares) {
+            match threads::read(threads::facts(&raw)) {
                 Ok(mut thread) => {
                     thread.id = id;
                     notes.threads.push(thread);
@@ -475,18 +520,98 @@ impl Library {
     /// Changes what scenes do to a thread. Returns its file before and after.
     pub fn mark(&self, thread: &str, change: &Change) -> Result<(String, String)> {
         let _lock = self.lock();
-        let (name, current) = self.thread(thread)?;
-        let next = threads::edit(&current, change)?;
-        self.write_thread(&name, &current, &next)?;
+        let (name, current) = self.text_of("threads", thread)?;
+        let next = threads::edit(&current.replace("\r\n", "\n"), change)?;
+        let next = same_line_ends(&current, &next);
+        self.write_text("threads", &name, &current, &next)?;
         Ok((current, next))
     }
 
-    /// Puts a thread's file back, unless it was changed again since.
-    pub fn unmark(&self, thread: &str, known: &str, back: &str) -> Result<()> {
+    /// Puts the file of a thread or a profile back, unless it was changed again since. One
+    /// that wasn't there before goes to `.backups/deleted/`.
+    pub fn put_back(&self, kind: &str, id: &str, known: &str, back: Option<&str>) -> Result<()> {
         let _lock = self.lock();
-        let (name, current) = self.thread(thread)?;
-        anyhow::ensure!(current == known, "the thread was changed again since");
-        self.write_thread(&name, &current, back)
+        let (name, current) = self.text_of(kind, id)?;
+        anyhow::ensure!(current == known, "it was changed again since");
+        if let Some(back) = back {
+            return self.write_text(kind, &name, &current, back);
+        }
+        let kept = self.0.join(".backups/deleted").join(inside(kind, &name));
+        fs::create_dir_all(kept.parent().unwrap_or(&self.0))?;
+        Ok(fs::rename(self.place(kind, &name), kept)?)
+    }
+
+    /// Makes a change to a profile. Returns its file before and after.
+    pub fn edit_profile(
+        &self,
+        sort: Sort,
+        id: &str,
+        change: &profiles::Change,
+    ) -> Result<(String, String)> {
+        let _lock = self.lock();
+        let (name, current) = self.text_of(sort.folder(), id)?;
+        let text = current.replace("\r\n", "\n");
+        let next = profiles::edit(&text, change, name.ends_with(".mdx"))?;
+        let next = same_line_ends(&current, &next);
+        if next != current {
+            self.write_text(sort.folder(), &name, &current, &next)?;
+        }
+        Ok((current, next))
+    }
+
+    /// Creates a profile, in one of the folders of its kind if a group is given. Returns its
+    /// id and what is in the file.
+    pub fn new_profile(
+        &self,
+        project: &str,
+        sort: Sort,
+        name: &str,
+        group: &str,
+    ) -> Result<(String, String)> {
+        let _lock = self.lock();
+        let folder = format!("{project}/{group}");
+        let id = format!("{}/{}", folder.trim_end_matches('/'), slug(name));
+        anyhow::ensure!(
+            self.text_of(sort.folder(), &id).is_err(),
+            "there is a {} with this name already",
+            sort.one()
+        );
+        let path = self.place(sort.folder(), &format!("{id}.md"));
+        fs::create_dir_all(path.parent().unwrap_or(&self.0))?;
+        let raw = profiles::create(project, name);
+        fs::File::create_new(path)?.write_all(raw.as_bytes())?;
+        Ok((id, raw))
+    }
+
+    /// The newest other version of a file, if it says something else.
+    fn other_version(&self, kind: &str, id: &str) -> Option<String> {
+        let (name, current) = self.text_of(kind, id).ok()?;
+        let spares = self.spares(&self.place(kind, &name));
+        let other = fs::read_to_string(spares.last()?).ok()?;
+        (other != current).then_some(other)
+    }
+
+    /// The lines that only the other version of a file has.
+    fn other_lines(&self, kind: &str, id: &str, raw: &str) -> Option<Vec<String>> {
+        let other = self.other_version(kind, id)?;
+        let own: Vec<&str> = raw.lines().collect();
+        let new = other.lines().filter(|line| !own.contains(line));
+        Some(new.map(str::to_string).collect())
+    }
+
+    /// Ends a choice between two versions of a profile. Both are kept in `.backups/versions/`.
+    pub fn choose_profile(&self, sort: Sort, id: &str, spare: bool) -> Result<()> {
+        let _lock = self.lock();
+        let (name, current) = self.text_of(sort.folder(), id)?;
+        let end = name.rsplit('.').next().unwrap_or("md");
+        let folder = self.keep_version(&inside(sort.folder(), id), end, &current)?;
+        if spare && let Some(other) = self.other_version(sort.folder(), id) {
+            self.write_text(sort.folder(), &name, &current, &other)?;
+        }
+        for path in self.spares(&self.place(sort.folder(), &name)) {
+            fs::rename(&path, folder.join(path.file_name().unwrap_or_default()))?;
+        }
+        Ok(())
     }
 
     /// Creates a thread's file with its first scene.
@@ -512,25 +637,25 @@ impl Library {
         Ok(file.write_all(raw.as_bytes())?)
     }
 
-    /// The name and the text of a thread's file.
-    fn thread(&self, id: &str) -> Result<(String, String)> {
+    /// The name and the text of the file of a thread or a profile.
+    fn text_of(&self, kind: &str, id: &str) -> Result<(String, String)> {
         ["md", "mdx"]
             .iter()
             .find_map(|end| {
                 let name = format!("{id}.{end}");
-                let raw = fs::read_to_string(self.place("threads", &name)).ok()?;
-                Some((name, raw.replace("\r\n", "\n")))
+                let raw = fs::read_to_string(self.place(kind, &name)).ok()?;
+                Some((name, raw))
             })
-            .context("the thread's file can't be read")
+            .context("its file can't be read")
     }
 
-    fn write_thread(&self, name: &str, current: &str, next: &str) -> Result<()> {
-        self.back_up("threads", name, current)?;
-        Ok(replace_file(&self.place("threads", name), next)?)
+    fn write_text(&self, kind: &str, name: &str, current: &str, next: &str) -> Result<()> {
+        self.back_up(kind, name, current)?;
+        Ok(replace_file(&self.place(kind, name), next)?)
     }
 
-    /// The facts at the top of every file of one kind, by the file's id.
-    fn fronts(
+    /// Every file of one kind, by its id.
+    fn texts(
         &self,
         kind: &str,
         folder: &str,
@@ -546,7 +671,7 @@ impl Library {
                 continue;
             }
             if path.is_dir() {
-                found.extend(self.fronts(kind, &format!("{folder}/{name}"), problems, spares));
+                found.extend(self.texts(kind, &format!("{folder}/{name}"), problems, spares));
             } else if let Some(name) = name.strip_suffix(".mdx").or(name.strip_suffix(".md")) {
                 let id = format!("{folder}/{name}");
                 if name.contains(SPARE) {
@@ -557,7 +682,7 @@ impl Library {
                     Ok(raw) => {
                         // Some of the older files have Windows line endings
                         let raw = raw.replace("\r\n", "\n");
-                        found.push((id, threads::facts(&raw).to_string()));
+                        found.push((id, raw));
                     }
                     Err(_) => problems.push(shown(kind, &id)),
                 }
@@ -730,9 +855,83 @@ pub mod tests {
                 .join("show/doubt-fear.md")
                 .exists()
         );
-        assert!(library.unmark("show/doubt-fear", &before, &after).is_err());
-        library.unmark("show/doubt-fear", &after, &before).unwrap();
+        assert!(
+            library
+                .put_back("threads", "show/doubt-fear", &before, Some(&after))
+                .is_err()
+        );
+        library
+            .put_back("threads", "show/doubt-fear", &after, Some(&before))
+            .unwrap();
         assert_eq!(library.notes("show").threads, threads);
+    }
+
+    #[test]
+    fn a_profile_can_be_made_added_to_and_put_back() {
+        let (root, library) = sample("profile");
+        let sort = Sort::Character;
+        let (id, first) = library.new_profile("show", sort, "Vince Lou", "").unwrap();
+        assert_eq!(id, "show/vince-lou");
+        assert!(library.new_profile("show", sort, "Vince Lou", "").is_err());
+        let path = root
+            .0
+            .join("src/content/scripts/show/characters/vince-lou.md");
+        let quote = |text: &str| profiles::Change::Quote {
+            text: text.into(),
+            about: String::new(),
+        };
+        let (back, known) = library.edit_profile(sort, &id, &quote("Hey.")).unwrap();
+        assert_eq!(back, first);
+        assert_eq!(
+            library.notes("show").profiles[0].sections[1].title,
+            "Quotes"
+        );
+        assert!(
+            library
+                .put_back("characters", &id, &back, Some(&known))
+                .is_err()
+        );
+        library
+            .put_back("characters", &id, &known, Some(&back))
+            .unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), first);
+
+        // Windows line endings stay
+        fs::write(&path, first.replace('\n', "\r\n")).unwrap();
+        let (_, next) = library.edit_profile(sort, &id, &quote("Hey.")).unwrap();
+        assert!(next.ends_with("## Quotes\r\n\r\n- \"Hey.\"\r\n"));
+        assert_eq!(next.matches('\n').count(), next.matches("\r\n").count());
+
+        // Also when the file has both kinds
+        let both =
+            "---\r\nname: \"Vince\"\n---\r\n\r\n## Quotes\r\n\r\n- a\r\n\n## B\n\r\nText.\r\n";
+        fs::write(&path, both).unwrap();
+        let (_, next) = library.edit_profile(sort, &id, &quote("Hey.")).unwrap();
+        assert_eq!(next, both.replace("- a\r\n", "- a\r\n- \"Hey.\"\r\n"));
+
+        // Another device's version waits for a choice
+        let name = "vince-lou.sync-conflict-20261229-071403-ABCDEFG.md";
+        fs::write(
+            path.with_file_name(name),
+            first.clone() + "\nFrom the phone.\n",
+        )
+        .unwrap();
+        let other = library.notes("show").profiles[0].other.clone().unwrap();
+        assert_eq!(other.last().unwrap(), "From the phone.");
+        library.choose_profile(sort, &id, true).unwrap();
+        let notes = library.notes("show");
+        assert_eq!((notes.profiles.len(), &notes.profiles[0].other), (1, &None));
+        assert!(notes.spares.is_empty());
+        let now = fs::read_to_string(&path).unwrap();
+        assert!(now.ends_with("From the phone.\n"));
+
+        library.put_back("characters", &id, &now, None).unwrap();
+        assert!(!path.exists());
+        assert!(
+            root.0
+                .join(".backups/deleted/show/characters/vince-lou.md")
+                .exists()
+        );
     }
 
     #[test]
