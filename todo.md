@@ -64,7 +64,7 @@
 [x] - script editor: change what a scene does to a thread from the panel
 [ ] - script editor: show threads across scenes: follow one thread in the scene list, and a map of the series (later)
 [x] - script editor: Android app
-[ ] - script editor: put the Android app on Jon's phone and sync the script with Syncthing (Jon to install Syncthing-Fork)
+[x] - script editor: put the Android app on Jon's phone and sync the script with Syncthing
 [ ] - threads: write descriptions for the six threads that have none (finchley-characterization, institution-absurdity, institution-records, institution-surveillance, john-survival, ringo-thread)
 [ ] - character stats on the website: count names exactly ("john" also counts Glyn Johns, "george" also counts George Martin)
 [ ] - script editor: remove the browser version (/write) once the desktop app has proved itself
