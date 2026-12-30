@@ -42,7 +42,7 @@
 ## Roofdust
 
 [x] - set up the script, with an empty first episode and the main crew as characters
-[ ] - bring in scenes from the cartoon (~/Roofdust/Scenes) once there are ones Jon wants to keep; the 19 there now are only a proof of concept (Jon, 2026-12-29)
+[ ] - bring in scenes from the cartoon (~/Roofdust/Scenes) when Jon asks for one; none are copied yet
 
 ## Her Majesty's Displeasure
 
