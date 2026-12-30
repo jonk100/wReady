@@ -89,6 +89,7 @@ fn Editor(app: Same) -> Element {
     rsx! {
         Bar {}
         Scripts {}
+        Copies {}
         SceneList {}
         Script {}
         Beside {}
@@ -140,6 +141,75 @@ fn Scripts() -> Element {
                 }
             }
             NewScript {}
+        }
+    }
+}
+
+/// Makes the copies for a table read.
+#[component]
+fn Copies() -> Element {
+    let app = use_context::<App>();
+    if app.drawer.read().as_ref() != Some(&Drawer::Copies) {
+        return rsx! {};
+    }
+    rsx! {
+        div { class: "scripts-back", onclick: move |_| app.close_drawer() }
+        CopiesOpen {}
+    }
+}
+
+#[component]
+fn CopiesOpen() -> Element {
+    let app = use_context::<App>();
+    let parts = use_memo(move || app.parts());
+    let mut chosen = use_signal(Vec::<String>::new);
+    let everyone = parts.read().lines.clone();
+    let view = app.view.read().clone();
+    let what = match view.as_str() {
+        _ if app.film() => "the script".to_string(),
+        "" => "the whole series".to_string(),
+        episode => episode_name(episode),
+    };
+    // One click makes them all, so it says how many
+    let all = everyone.len();
+    rsx! {
+        div { class: "scripts copies", "data-open": "true", role: "dialog", aria_label: "Table read",
+            div { class: "drawer-top copies-top",
+                strong { "Table read" }
+                button { r#type: "button", onclick: move |_| app.close_drawer(), "Close" }
+            }
+            if everyone.is_empty() {
+                p { "Nobody speaks in {what} yet." }
+            } else {
+                p { "Makes a PDF of {what} with one actor's lines highlighted. Pick everyone that actor reads." }
+                for (name , lines) in everyone {
+                    label { key: "{name}", class: "copies-one",
+                        input {
+                            r#type: "checkbox",
+                            onchange: {
+                                let name = name.clone();
+                                move |event: Event<FormData>| {
+                                    chosen.write().retain(|other| *other != name);
+                                    if event.checked() {
+                                        chosen.write().push(name.clone());
+                                    }
+                                }
+                            },
+                        }
+                        span { "{name}" }
+                        span { if lines == 1 { "1 line" } else { "{lines} lines" } }
+                    }
+                }
+                div { class: "copies-make",
+                    button {
+                        r#type: "button",
+                        disabled: chosen.read().is_empty(),
+                        onclick: move |_| app.copy_for(chosen.peek().clone()),
+                        "Make this copy"
+                    }
+                    button { r#type: "button", onclick: move |_| app.copy_for_each(), "One for each character ({all})" }
+                }
+            }
         }
     }
 }
@@ -262,6 +332,7 @@ fn Bar() -> Element {
             }
             span { class: "bar-pages", title: "Printed pages, without the title page", "{pages}" }
             button { r#type: "button", class: "bar-pdf", title: "Save a PDF in Downloads and open it (Ctrl+P)", onclick: move |_| app.pdf(), "PDF" }
+            button { r#type: "button", class: "bar-pdf", title: "Save copies with an actor's lines highlighted", onclick: move |_| drawer.set(Some(Drawer::Copies)), "Table read" }
             button { r#type: "button", class: "bar-people", aria_expanded: app.shelf.read().is_some(), onclick: move |_| app.list_profiles(), "Characters" }
             span { class: "bar-status", role: "status", "data-state": state, "{status}" }
             button { r#type: "button", class: "on-phone", onclick: move |_| drawer.set(Some(Drawer::Beside)), "Threads" }
@@ -275,7 +346,7 @@ fn SceneList() -> Element {
     let Outline(rows) = use_context();
     let current = use_memo(move || app.at.read().as_ref().map(|at| at.id.clone()));
     let film = use_memo(move || app.film());
-    let mut moving = app.moving;
+    let (mut moving, mut drawer) = (app.moving, app.drawer);
     let view = app.view.read().clone();
     let moved = moving.read().clone();
     let rows = rows.read();
@@ -325,6 +396,7 @@ fn SceneList() -> Element {
                 button { r#type: "button", class: "scenes-episode", onclick: move |_| app.new_episode(), "Add an episode" }
             }
             button { r#type: "button", class: "on-phone drawer-pdf", onclick: move |_| { app.close_drawer(); app.pdf() }, "Save a PDF of what's in view" }
+            button { r#type: "button", class: "on-phone drawer-pdf", onclick: move |_| drawer.set(Some(Drawer::Copies)), "Copies for a table read" }
         }
     }
 }

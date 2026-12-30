@@ -82,6 +82,9 @@ const choose = (label, choice) =>
     for (const type of ["input", "change"]) el.dispatchEvent(new Event(type, { bubbles: true }));
   });
 
+/** Puts a tick in a small box, or takes it away. */
+const tick = (label) => patiently(() => reach(box(label)).click());
+
 const value = (label) =>
   patiently(() => {
     const el = box(label);

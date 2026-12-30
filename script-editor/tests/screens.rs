@@ -8,6 +8,7 @@
 
 use std::fs::{self, File};
 use std::io::{BufRead, BufReader, Write};
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::mpsc::{Receiver, channel};
@@ -55,6 +56,11 @@ impl App {
             fs::create_dir_all(folder.join(inside)).unwrap();
         }
         script(&folder);
+        // Saved PDFs aren't opened during a test
+        let opener = folder.join("bin/xdg-open");
+        fs::create_dir_all(folder.join("bin")).unwrap();
+        fs::write(&opener, "#!/bin/sh\n").unwrap();
+        fs::set_permissions(&opener, fs::Permissions::from_mode(0o755)).unwrap();
 
         let mut screen = Command::new("Xvfb")
             .args(["-displayfd", "1", "-screen", "0", "1600x1100x24"])
@@ -95,6 +101,7 @@ impl App {
             .env("NO_AT_BRIDGE", "1")
             .env("WEBKIT_DISABLE_COMPOSITING_MODE", "1")
             .env("HOME", folder.join("home"))
+            .env("PATH", folder.join("bin"))
             .env("XDG_RUNTIME_DIR", folder.join("run"))
             .env("XDG_STATE_HOME", folder.join("state"))
             .env("WREADY_DIR", folder.join("wReady"))
@@ -178,6 +185,10 @@ impl App {
     #[track_caller]
     fn choose(&self, label: &str, choice: &str) {
         self.act("choose", json!([label, choice]));
+    }
+    #[track_caller]
+    fn tick(&self, label: &str) {
+        self.act("tick", json!([label]));
     }
     #[track_caller]
     fn sees(&self, text: &str) {
@@ -668,6 +679,64 @@ fn another_script_can_be_started_and_left() {
     app.press("Dry Land ▾");
     app.press("Cold Water");
     app.sees("The shed is dark.");
+}
+
+/// The names in a folder in Downloads, once there are as many as there should be.
+#[track_caller]
+fn downloaded(app: &App, folder: &str, count: usize) -> Vec<String> {
+    let folder = app.folder.join("home/Downloads").join(folder);
+    let end = Instant::now() + Duration::from_secs(6);
+    loop {
+        let files = fs::read_dir(&folder).into_iter().flatten().flatten();
+        let mut names: Vec<String> = files
+            .map(|file| file.file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        if names.len() == count {
+            return names;
+        }
+        assert!(Instant::now() < end, "there is {names:?}");
+        std::thread::sleep(Duration::from_millis(25));
+    }
+}
+
+#[test]
+fn actors_get_their_own_copies() {
+    let app = App::start("copies", COMPUTER);
+    app.press("PDF");
+    app.sees("Saved in Downloads as “Cold Water - Episode 1.pdf”.");
+    app.press("Table read");
+    app.tick("JIMMY 1 line");
+    app.tick("GARY 1 line");
+    app.tick("GARY 1 line");
+    app.press("Make this copy");
+    app.sees("“Cold Water - Episode 1 - JIMMY.pdf”");
+    app.press("Table read");
+    app.press("One for each character (2)");
+    app.sees("in the folder “Cold Water - Episode 1 - table read”");
+    let copies = downloaded(&app, "Cold Water - Episode 1 - table read", 2);
+    assert_eq!(
+        copies,
+        [
+            "Cold Water - Episode 1 - GARY.pdf",
+            "Cold Water - Episode 1 - JIMMY.pdf"
+        ]
+    );
+    let read = |file: &str| fs::read(app.folder.join("home/Downloads").join(file)).unwrap();
+    let plain = read("Cold Water - Episode 1.pdf");
+    let jimmy = read("Cold Water - Episode 1 - JIMMY.pdf");
+    assert!(plain.starts_with(b"%PDF") && jimmy.starts_with(b"%PDF"));
+    assert_ne!(plain, jimmy);
+}
+
+#[test]
+fn actors_get_their_own_copies_on_a_phone() {
+    let app = App::start("copies-phone", PHONE);
+    app.press("1. Shed");
+    app.press("Copies for a table read");
+    app.tick("GARY 1 line");
+    app.press("Make this copy");
+    app.sees("“Cold Water - Episode 1 - GARY.pdf”");
 }
 
 #[test]

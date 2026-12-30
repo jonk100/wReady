@@ -14,7 +14,7 @@ use tokio::time::{sleep, timeout};
 
 use crate::blocks::{self, Block, From, Kind, Source};
 use crate::files::{Library, NEW_SCENE, Order, Saved, SceneFile};
-use crate::insight::{self, Insight, Moment, Notes, SceneLines};
+use crate::insight::{self, Insight, Moment, Notes, Parts, SceneLines};
 use crate::pages::{self, Part};
 use crate::profiles::{self, Change as Addition, Profile, Sort};
 use crate::threads::Change;
@@ -299,10 +299,13 @@ impl Drafts {
     }
 }
 
-/// What opens over the script. On a computer only the scripts do: the rest is always there.
+/// What opens over the script. On a computer only the scripts and the
+/// copies do: the rest is always there.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Drawer {
     Scripts,
+    /// Copies for a table read.
+    Copies,
     Scenes,
     Beside,
 }
@@ -1626,6 +1629,37 @@ impl App {
 
     /// Saves what is in view as a PDF in Downloads and opens it.
     pub fn pdf(self) {
+        self.print(Vec::new(), false);
+    }
+
+    /// Everyone who speaks in what is in view.
+    pub fn parts(self) -> Parts {
+        self.with_parts(|parts| {
+            let blocks = parts.iter().flat_map(|part| part.blocks);
+            let cues = blocks.filter(|block| block.kind == Kind::Character);
+            Parts::of(
+                &self.notes.read().people,
+                cues.map(|block| block.text.as_str()),
+            )
+        })
+    }
+
+    /// Saves a copy for one actor, who reads everyone in `readers`.
+    pub fn copy_for(self, readers: Vec<String>) {
+        self.close_drawer();
+        self.print(vec![readers], false);
+    }
+
+    /// Saves a copy for each character, in a folder of their own.
+    pub fn copy_for_each(self) {
+        self.close_drawer();
+        let all = self.parts().lines.into_iter();
+        self.print(all.map(|(name, _)| vec![name]).collect(), true);
+    }
+
+    /// Saves what is in view, or a copy of it for each of these readers with their lines
+    /// highlighted, and opens it or the folder.
+    fn print(self, copies: Vec<Vec<String>>, in_folder: bool) {
         let title = self.title.read().clone();
         let view = self.view.peek().clone();
         let film = self.film();
@@ -1639,20 +1673,57 @@ impl App {
         } else {
             format!("{title} - {subtitle}")
         };
-        let pages = self.with_parts(pages::lay_out);
+        let name = name.replace('/', "-");
+        let cast = self.parts();
+        let scenes: Vec<(Option<String>, Vec<Block>)> = self.with_parts(|parts| {
+            let parts = parts.iter();
+            parts
+                .map(|part| (part.episode.clone(), part.blocks.to_vec()))
+                .collect()
+        });
+        if in_folder {
+            self.say(format!("Making {} copies…", copies.len()));
+        }
         run(async move {
             let made = spawn_blocking(move || -> Result<PathBuf> {
-                let bytes = pages::pdf(&title, &subtitle, &pages)?;
-                let folder = downloads();
+                let parts: Vec<Part> = scenes
+                    .iter()
+                    .map(|(episode, blocks)| Part {
+                        episode: episode.clone(),
+                        blocks,
+                    })
+                    .collect();
+                let mut folder = downloads();
+                if in_folder {
+                    folder = free_name(&folder, &format!("{name} - table read"), "");
+                }
                 std::fs::create_dir_all(&folder)?;
-                let path = free_name(&folder, &name.replace('/', "-"));
-                std::fs::write(&path, bytes)?;
-                Ok(path)
+                if copies.is_empty() {
+                    let path = free_name(&folder, &name, ".pdf");
+                    let bytes = pages::pdf(&title, &subtitle, "", &pages::lay_out(&parts))?;
+                    std::fs::write(&path, bytes)?;
+                    return Ok(path);
+                }
+                let mut last = PathBuf::new();
+                for readers in copies {
+                    let names = readers.join(", ");
+                    let pages = pages::lay_out_for(&parts, |cue| cast.is_read_by(cue, &readers));
+                    let bytes = pages::pdf(&title, &subtitle, &names, &pages)?;
+                    // A file name can't be endless
+                    let short: String = names.replace('/', "-").chars().take(60).collect();
+                    last = free_name(&folder, &format!("{name} - {short}"), ".pdf");
+                    std::fs::write(&last, bytes)?;
+                }
+                Ok(if in_folder { folder } else { last })
             });
             match made.await {
                 Ok(Ok(path)) => {
                     let name = path.file_name().unwrap_or_default().to_string_lossy();
-                    self.say(format!("Saved in Downloads as “{name}”."));
+                    self.say(if in_folder {
+                        format!("The copies are in Downloads, in the folder “{name}”.")
+                    } else {
+                        format!("Saved in Downloads as “{name}”.")
+                    });
                     #[cfg(not(target_os = "android"))]
                     if let Ok(mut opened) =
                         std::process::Command::new("xdg-open").arg(&path).spawn()
@@ -1668,17 +1739,14 @@ impl App {
     }
 }
 
-/// A file name that isn't taken: `Script.pdf`, then `Script (2).pdf`.
-fn free_name(folder: &Path, name: &str) -> PathBuf {
-    let first = folder.join(format!("{name}.pdf"));
+/// A name that isn't taken: `Script.pdf`, then `Script (2).pdf`.
+fn free_name(folder: &Path, name: &str, end: &str) -> PathBuf {
+    let first = folder.join(format!("{name}{end}"));
     if !first.exists() {
         return first;
     }
-    let numbered = (2..).map(|number| folder.join(format!("{name} ({number}).pdf")));
-    numbered
-        .into_iter()
-        .find(|path| !path.exists())
-        .unwrap_or(first)
+    let mut numbered = (2..).map(|number| folder.join(format!("{name} ({number}){end}")));
+    numbered.find(|path| !path.exists()).unwrap_or(first)
 }
 
 #[cfg(test)]

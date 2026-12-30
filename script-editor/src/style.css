@@ -73,6 +73,19 @@ button { padding: 0.25rem 0.5rem; border: 0; border-radius: 3px; background: non
 .scripts-new, .scenes .scenes-episode { border: 1px solid var(--line); }
 .scenes .scenes-episode { margin: 1rem 0.5rem 0; }
 
+/* ── Copies for a table read ── */
+.copies { color-scheme: dark; right: 0.75rem; left: auto; width: 24rem; padding: 0 0.75rem; }
+.copies-top { position: sticky; top: 0; display: flex; align-items: center; justify-content: space-between; min-height: 3rem; background: var(--bg-bar); color: var(--text-bright); }
+.copies p { margin: 0 0 0.75rem; color: var(--text-soft); line-height: 1.4; }
+.copies-one { display: grid; grid-template-columns: 1.5rem 1fr auto; align-items: center; min-height: 2rem; padding: 0 0.25rem; border-radius: 3px; color: var(--text); cursor: pointer; }
+.copies-one:hover { background: var(--bg-hover); }
+.copies-one input { width: 1.125rem; height: 1.125rem; margin: 0; accent-color: var(--accent); }
+.copies-one span + span { color: var(--text-soft); font-variant-numeric: tabular-nums; }
+.copies-make { position: sticky; bottom: 0; display: flex; flex-wrap: wrap; gap: 0.5rem; padding: 0.75rem 0; background: var(--bg-bar); }
+.copies-make button { border: 1px solid var(--line); color: var(--text); }
+.copies-make button:first-child:enabled { border-color: var(--accent); background: var(--accent); color: #1b1604; }
+.copies-make button:disabled { opacity: 0.5; cursor: default; }
+
 /* ── Scene list ── */
 .scenes {
   position: fixed;
@@ -344,7 +357,7 @@ button { padding: 0.25rem 0.5rem; border: 0; border-radius: 3px; background: non
     color: var(--text-soft);
     line-height: 1.4;
   }
-  .scripts { inset: 0; width: auto; max-height: none; padding: 0 0.75rem 2rem; border: 0; border-radius: 0; font-size: 1rem; }
+  .scripts, .copies { inset: 0; width: auto; max-height: none; padding: 0 0.75rem 2rem; border: 0; border-radius: 0; font-size: 1rem; }
   .drawer-top .bar-title { min-width: 0; margin: 0; padding-left: 0.25rem; font-size: 1rem; text-align: left; }
   .scenes .scenes-episode { margin: 1rem 0.75rem 0 0; }
   body:has(.scripts, .shelf, .scenes[data-open="true"], .beside[data-open="true"]) { overflow: hidden; }
@@ -355,7 +368,9 @@ button { padding: 0.25rem 0.5rem; border: 0; border-radius: 3px; background: non
   .scenes .bar-episodes { margin-bottom: 0.75rem; }
   .scenes .bar-episodes button[aria-pressed="true"] { background: var(--accent); color: #1b1604; }
   .scenes .place { min-height: 2.75rem; font-size: 1rem; }
-  .drawer-pdf { margin-top: 1rem; border: 1px solid var(--line); }
+  .copies-one { min-height: 2.75rem; }
+  .copies-make { padding-bottom: 1.25rem; }
+  .drawer-pdf { display: block; margin-top: 1rem; border: 1px solid var(--line); }
   .thread summary { padding: 0.5rem 0 0; }
   .beside .mark-form button { padding: 0.25rem 0.75rem; }
   .shelf { inset: 0; z-index: 5; width: auto; padding: 0 1rem 40vh; border: 0; font-size: 1rem; }

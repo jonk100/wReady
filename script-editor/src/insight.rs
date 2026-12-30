@@ -264,6 +264,63 @@ impl Voices {
     }
 }
 
+/// The names in a cue for several people at once: `BOB AND JIMMY`, `BOB/JIMMY`.
+fn together(name: &str) -> Vec<&str> {
+    name.split(['/', '&', ','])
+        .flat_map(|part| part.split(" AND "))
+        .map(str::trim)
+        .filter(|part| !part.is_empty())
+        .collect()
+}
+
+/// Who reads what when a script is read aloud.
+#[derive(Debug, Default, PartialEq)]
+pub struct Parts {
+    /// Everyone who speaks with their number of lines, most first.
+    pub lines: Vec<(String, usize)>,
+    /// Who says the lines under each name, as it is written in the script.
+    readers: HashMap<String, Vec<String>>,
+}
+impl Parts {
+    pub fn of<'a>(people: &[Person], cues: impl Iterator<Item = &'a str>) -> Parts {
+        let cues: Vec<String> = cues.map(spoken_name).filter(|n| !n.is_empty()).collect();
+        let mut voices = Voices::default();
+        let mut label = |name: &str| {
+            let number = voices.number(people, name)?;
+            Some(voices.voices[number].1.clone())
+        };
+        let mut readers: HashMap<String, Vec<String>> = HashMap::new();
+        for name in &cues {
+            if readers.contains_key(name) {
+                continue;
+            }
+            // Only when each of them is someone: `SALT AND PEPPER` can be one name
+            let known =
+                |part: &&str| cues.iter().any(|n| n == part) || person(people, part).is_some();
+            let parts = together(name);
+            let several =
+                parts.len() > 1 && person(people, name).is_none() && parts.iter().all(known);
+            let who = if several { parts } else { vec![name.as_str()] };
+            let who = who.into_iter().filter_map(&mut label).collect();
+            readers.insert(name.clone(), who);
+        }
+        let mut counts: HashMap<String, usize> = HashMap::new();
+        for who in cues.iter().filter_map(|name| readers.get(name)).flatten() {
+            *counts.entry(who.clone()).or_default() += 1;
+        }
+        Parts {
+            lines: ranked(counts.into_iter().collect()),
+            readers,
+        }
+    }
+
+    /// Whether one of these people says the lines under a name.
+    pub fn is_read_by(&self, cue: &str, people: &[String]) -> bool {
+        let readers = self.readers.get(&spoken_name(cue));
+        readers.is_some_and(|readers| readers.iter().any(|reader| people.contains(reader)))
+    }
+}
+
 /// The highest counts first; equal ones by name.
 fn ranked(mut counts: Vec<(String, usize)>) -> Vec<(String, usize)> {
     counts.retain(|(_, count)| *count > 0);
@@ -623,5 +680,25 @@ mod tests {
                 .filter(|s| s.name == "PRINCE PHILIP")
         });
         assert_eq!(found.unwrap().series, philip.count());
+    }
+
+    #[test]
+    fn everyone_gets_the_lines_they_say_alone_or_together() {
+        let people =
+            [serde_saphyr::from_str::<Person>("{name: Bob Hill, dialogue_name: BOB}").unwrap()];
+        let cues = [
+            "BOB",
+            "JIMMY (V.O.)",
+            "bob & jimmy (CONT'D)",
+            "SALT AND PEPPER",
+            "BOB HILL",
+            "",
+        ];
+        let parts = Parts::of(&people, cues.into_iter());
+        let lines = [("BOB", 3), ("JIMMY", 2), ("SALT AND PEPPER", 1)];
+        assert_eq!(parts.lines, lines.map(|(name, n)| (name.to_string(), n)));
+        let jimmy = ["JIMMY".to_string()];
+        let read: Vec<bool> = cues.iter().map(|c| parts.is_read_by(c, &jimmy)).collect();
+        assert_eq!(read, [false, true, true, false, false, false]);
     }
 }

@@ -7,9 +7,11 @@ use std::sync::LazyLock;
 
 use anyhow::{Result, anyhow};
 use krilla::Document;
-use krilla::geom::Point;
+use krilla::color::rgb;
+use krilla::geom::{PathBuilder, Point, Rect};
 use krilla::metadata::Metadata;
 use krilla::page::PageSettings;
+use krilla::paint::Fill;
 use krilla::text::{Font, TextDirection};
 use regex::Regex;
 
@@ -18,6 +20,8 @@ use crate::blocks::{Block, Kind};
 const COLUMNS: usize = 60;
 const ROWS: usize = 54;
 const CUE_COLUMN: usize = 22;
+/// Light enough to read through when it is printed in black and white.
+const MARKER: (u8, u8, u8) = (255, 238, 110);
 
 /// How a letter is drawn: `*italic*`, `**bold**`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -33,6 +37,17 @@ type Text = Vec<(char, Face)>;
 struct Line {
     column: usize,
     text: Text,
+    /// Highlighted, for the actor who reads it.
+    marked: bool,
+}
+impl Line {
+    fn new(column: usize, text: Text) -> Line {
+        Line {
+            column,
+            text,
+            marked: false,
+        }
+    }
 }
 
 /// One printed page: its lines and the row each is on.
@@ -83,11 +98,11 @@ fn wrap(text: &str, column: usize, width: usize) -> Vec<Line> {
         if rest[0].0 == ' ' {
             rest.remove(0);
         }
-        lines.push(Line { column, text: left });
+        lines.push(Line::new(column, left));
         left = rest;
     }
     if !left.is_empty() {
-        lines.push(Line { column, text: left });
+        lines.push(Line::new(column, left));
     }
     lines
 }
@@ -170,7 +185,13 @@ impl Layout {
     }
 
     /// Places a speech. Split over two pages, it says (MORE) and then the name again.
-    fn speech(&mut self, mut before: usize, cue: Option<&Block>, body: &[Block]) {
+    fn speech(&mut self, mut before: usize, cue: Option<&Block>, body: &[Block], marked: bool) {
+        let lines_of = |block: &Block| {
+            let lines = lines_of(block).into_iter();
+            lines
+                .map(|line| Line { marked, ..line })
+                .collect::<Vec<_>>()
+        };
         let mut name = cue.map(lines_of).unwrap_or_default();
         let mut lines: Vec<(Line, Kind)> = body
             .iter()
@@ -201,7 +222,8 @@ impl Layout {
                 lines = rest;
                 name = Vec::new();
                 if let Some(cue) = cue {
-                    self.put(0, wrap("(MORE)", CUE_COLUMN, 38));
+                    let more = wrap("(MORE)", CUE_COLUMN, 38).into_iter();
+                    self.put(0, more.map(|line| Line { marked, ..line }));
                     let mut again = cue.clone();
                     if !again
                         .text
@@ -222,6 +244,12 @@ impl Layout {
 
 /// The printed pages of a script, without its title page.
 pub fn lay_out(parts: &[Part]) -> Vec<Page> {
+    lay_out_for(parts, |_| false)
+}
+
+/// The printed pages for someone who reads aloud: speeches under a name that is `mine` are
+/// highlighted. Everything is in the same place as in the script without it.
+pub fn lay_out_for(parts: &[Part], mine: impl Fn(&str) -> bool) -> Vec<Page> {
     let mut layout = Layout {
         pages: vec![Page::default()],
         row: 0,
@@ -255,7 +283,8 @@ pub fn lay_out(parts: &[Part]) -> Vec<Page> {
                     index += 1;
                 }
                 let body: Vec<Block> = blocks[start..index].iter().map(|b| (*b).clone()).collect();
-                layout.speech(before, cue, &body);
+                let marked = cue.is_some_and(|cue| mine(&cue.text));
+                layout.speech(before, cue, &body, marked);
                 continue;
             }
             let lines = lines_of(block);
@@ -273,8 +302,14 @@ pub static PLAIN: &[u8] = include_bytes!("../fonts/CourierPrime-Regular.ttf");
 pub static ITALIC: &[u8] = include_bytes!("../fonts/CourierPrime-Italic.ttf");
 pub static BOLD: &[u8] = include_bytes!("../fonts/CourierPrime-Bold.ttf");
 
-/// Writes the PDF: a title page and then the numbered pages.
-pub fn pdf(title: &str, subtitle: &str, pages: &[Page]) -> Result<Vec<u8>> {
+/// Where the letters of a line start on the paper.
+fn place(row: usize, column: usize) -> (f32, f32) {
+    (108.0 + 7.2 * column as f32, 81.0 + 12.0 * row as f32)
+}
+
+/// Writes the PDF: a title page and then the numbered pages. `readers` is whose copy it is, if
+/// it is someone's.
+pub fn pdf(title: &str, subtitle: &str, readers: &str, pages: &[Page]) -> Result<Vec<u8>> {
     let font = |data: &'static [u8]| {
         Font::new(data.to_vec().into(), 0).ok_or_else(|| anyhow!("A font can't be read"))
     };
@@ -291,23 +326,44 @@ pub fn pdf(title: &str, subtitle: &str, pages: &[Page]) -> Result<Vec<u8>> {
     );
     let centered = |row: usize, text: &str| {
         let text = faces(text);
-        (
+        (row, Line::new(COLUMNS.saturating_sub(text.len()) / 2, text))
+    };
+    let mut front = vec![centered(18, &title.to_uppercase()), centered(20, subtitle)];
+    for (row, line) in (24..).zip(wrap(readers, 0, 45)) {
+        let text: String = line.text.iter().map(|(c, _)| c).collect();
+        let (row, line) = centered(row, &text);
+        front.push((
             row,
             Line {
-                column: COLUMNS.saturating_sub(text.len()) / 2,
-                text,
+                marked: true,
+                ..line
             },
-        )
-    };
-    let front = Page(vec![
-        centered(18, &title.to_uppercase()),
-        centered(20, subtitle),
-    ]);
+        ));
+    }
+    let front = Page(front);
 
     for (number, page) in std::iter::once(&front).chain(pages).enumerate() {
         let letter = PageSettings::from_wh(612.0, 792.0).ok_or_else(|| anyhow!("No page size"))?;
         let mut sheet = document.start_page_with(letter);
         let mut surface = sheet.surface();
+        // Behind the letters, so they stay black
+        let (red, green, blue) = MARKER;
+        surface.set_fill(Some(Fill {
+            paint: rgb::Color::new(red, green, blue).into(),
+            ..Fill::default()
+        }));
+        for (row, line) in page.0.iter().filter(|(_, line)| line.marked) {
+            let (x, y) = place(*row, line.column);
+            let width = 7.2 * line.text.len() as f32;
+            let mut path = PathBuilder::new();
+            if let Some(rect) = Rect::from_xywh(x - 3.0, y - 9.0, width + 6.0, 12.0) {
+                path.push_rect(rect);
+            }
+            if let Some(path) = path.finish() {
+                surface.draw_path(&path);
+            }
+        }
+        surface.set_fill(None);
         let mut draw = |x: f32, y: f32, text: &str, face| {
             let font = match face {
                 Face::Plain => &plain,
@@ -332,7 +388,7 @@ pub fn pdf(title: &str, subtitle: &str, pages: &[Page]) -> Result<Vec<u8>> {
             let mut column = line.column;
             for run in line.text.chunk_by(|a, b| a.1 == b.1) {
                 let text: String = run.iter().map(|(c, _)| c).collect();
-                let (x, y) = (108.0 + 7.2 * column as f32, 81.0 + 12.0 * *row as f32);
+                let (x, y) = place(*row, column);
                 draw(x, y, &text, run[0].1);
                 column += run.len();
             }
@@ -424,6 +480,39 @@ mod tests {
             .filter(|l| l.starts_with("word"))
             .count();
         assert_eq!(lines, 8);
+    }
+
+    #[test]
+    fn a_reader_gets_the_same_pages_with_their_speeches_marked() {
+        let mut blocks = filled(6);
+        blocks.push(block(Kind::Character, "John"));
+        blocks.push(block(Kind::Dialogue, "word ".repeat(7 * 8)));
+        blocks.push(block(Kind::Character, "Paul"));
+        blocks.push(block(Kind::Parenthetical, "(low)"));
+        blocks.push(block(Kind::Dialogue, "Yes."));
+        let parts = [Part {
+            episode: None,
+            blocks: &blocks,
+        }];
+        let marked = |pages: &[Page]| -> Vec<String> {
+            let lines = pages.iter().flat_map(|page| &page.0);
+            let lines = lines.filter(|(_, line)| line.marked);
+            lines
+                .map(|(_, line)| line.text.iter().map(|(c, _)| c).collect())
+                .collect()
+        };
+        let plain = lay_out(&parts);
+        let paul = lay_out_for(&parts, |cue| cue == "Paul");
+        assert_eq!(
+            plain.iter().map(show).collect::<Vec<_>>(),
+            paul.iter().map(show).collect::<Vec<_>>()
+        );
+        assert!(marked(&plain).is_empty());
+        assert_eq!(marked(&paul), ["PAUL", "(low)", "Yes."]);
+        // Also where a speech goes on on the next page
+        let john = marked(&lay_out_for(&parts, |cue| cue == "John"));
+        assert_eq!(john.len(), 1 + 8 + 2);
+        assert!(john.contains(&"(MORE)".into()) && john.contains(&"JOHN (CONT'D)".into()));
     }
 
     #[test]
