@@ -44,7 +44,8 @@ Open **wReady Script** from the app menu. It opens where you left off, as one co
   - **Quote** keeps something they say, **Note** goes under Notes or under any other part of the profile, and **Relationship** is about another character. Each is added to its own section of the file (`## Quotes`, `## Notes`, `## Relationships`, or `## Key Relationships` if the file has that), which is made when it isn't there yet. More about the same relationship goes under the same name.
   - **Detail** fills in a fact at the top of the file, and checks it: an age has to be a whole number up to 150. Click a fact to change it, or empty the box to take it away. **Something else…** adds any other detail to `## Details`.
   - **Edit** under a section changes all of its text, and emptying it takes the section away.
-  - Everything can be undone right after with **Undo**. Only the lines that change are written. A form that is closed without **Cancel** keeps what was typed until the app closes.
+  - Everything can be undone right after with **Undo**. Only the lines that change are written.
+  - A form keeps what was typed until you press its button (**Add**, **Save** or **Make it**) or **Cancel**, also when the app closes. If a form with words in it was open when the app closed, it is open again the next time. The form for a thread does the same. If a section changed in its file while you had unsaved words for it, the form shows what the file says now before you save. The words are kept on this device only, in `~/.local/state/wready-script/drafts` (on a phone, `wReady/.drafts`).
   - The first change to a profile each day keeps the earlier version in `.backups/characters/<date>/` or `.backups/locations/<date>/`. When two devices changed the same profile, it shows what only the other version has and asks which one to keep.
 - **PDF** (Ctrl+P) saves what is in view in Downloads and opens it: US Letter, a title page, page numbers, `(MORE)` and `(CONT'D)`, and `*italics*` and `**bold**`. The page count in the bar is the PDF's.
 - The first change to a scene each day keeps the earlier version in `.backups/scenes/<date>/`. Threads are kept the same way in `.backups/threads/<date>/`.
@@ -62,7 +63,7 @@ The same app, laid out for a phone. It works on its own copy of the script, in t
 
 - Tap the scene's name at the top for the list of scenes, the episodes, the script's title (which opens the list of scripts) and **Save a PDF of what's in view** (in Downloads). Tap **Threads** for what the desktop app has in its panel, and **Characters** for the profiles of characters and locations. The back button closes what is open.
 - While you type, the kinds of line, **Undo** and **Redo** are in a row above the keyboard.
-- It saves as you type and when you leave the app, and shows changes from elsewhere when you come back.
+- It saves as you type and when you leave the app, half-filled forms included, and shows changes from elsewhere when you come back.
 - When a scene was changed on two devices before they could sync, Syncthing keeps both versions. The scene list says "two versions" and a banner above the scene lets you choose. The other one is kept in `.backups/versions/<date>/`. The desktop app does the same.
 
 Install or update it with `scripts/install-phone-app`, on a phone connected with `adb`, or build it with `scripts/install-phone-app --build` and open the APK on the phone. It needs Android 11 or later and the permission to use all files, which it asks for. To put the script on the phone, sync `src/content` with `wReady/src/content` there, for instance with Syncthing.

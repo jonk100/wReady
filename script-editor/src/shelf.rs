@@ -106,6 +106,8 @@ fn List(sort: Sort) -> Element {
 fn NewProfile(sort: Sort, name: String) -> Element {
     let app = use_context::<App>();
     let mut error = use_signal(String::new);
+    let form = Adding::Profile(name.clone()).form(sort, &app.project.read());
+    let drafts = form.clone();
     let notes = app.notes.read();
     // The folders the script sorts its profiles in, if it does
     let own = notes.profiles.iter().filter(|p| p.sort == sort);
@@ -117,6 +119,9 @@ fn NewProfile(sort: Sort, name: String) -> Element {
         .collect();
     groups.sort();
     groups.dedup();
+    let none = (String::new(), "None".to_string());
+    let groups = groups.into_iter().map(|group| (group.clone(), group));
+    let groups: Vec<_> = std::iter::once(none).chain(groups).collect();
     rsx! {
         h2 { class: "beside-name", "New {sort.one()}" }
         form {
@@ -128,28 +133,14 @@ fn NewProfile(sort: Sort, name: String) -> Element {
                 if name.is_empty() {
                     return error.set("A name is needed.".into());
                 }
-                app.new_profile(sort, name, typed(&event, "group"));
+                app.new_profile(sort, name, typed(&event, "group"), drafts.clone());
             },
-            label {
-                "Name"
-                input { name: "name", initial_value: "{name}", autocapitalize: "words", onmounted: focus }
-            }
+            Kept { form: form.clone(), name: "name", label: "Name", known: name, capitals: true, first: true }
             Wrong { error: error() }
-            if !groups.is_empty() {
-                label {
-                    "Group"
-                    select { name: "group",
-                        option { value: "", "None" }
-                        for group in groups {
-                            option { key: "{group}", value: "{group}", "{group}" }
-                        }
-                    }
-                }
+            if groups.len() > 1 {
+                KeptChoice { form: form.clone(), name: "group", label: "Group", choices: groups }
             }
-            div {
-                button { r#type: "submit", "Make it" }
-                button { r#type: "button", onclick: move |_| app.add(None), "Cancel" }
-            }
+            Buttons { form, add: "Make it" }
         }
     }
 }
@@ -213,7 +204,7 @@ fn OneProfile(profile: Profile, shelf: Shelf) -> Element {
         }
         div { class: "shelf-facts",
             for (detail , text) in profile.shown() {
-                button { key: "{detail.key}", r#type: "button", title: "Change it", onclick: move |_| app.add(Some(Adding::Detail(Some(detail.key)))),
+                button { key: "{detail.key}", r#type: "button", title: "Change it", onclick: move |_| app.add(Some(Adding::Detail(Some(detail.key.into())))),
                     span { "{detail.name}" }
                     span { "{text}" }
                 }
@@ -262,14 +253,19 @@ fn TwoVersions(sort: Sort, id: String, lines: Vec<String>) -> Element {
 
 /* ── The forms ── */
 
-/// A box that remembers what was typed until it is added, also when the form is closed.
+/// A box that remembers what was typed until it is added, also when the form or the app closes.
 #[component]
-fn Kept(
+pub fn Kept(
     form: String,
     name: &'static str,
     label: String,
-    #[props(default)] hint: &'static str,
+    #[props(default)] hint: String,
     #[props(default)] long: bool,
+    #[props(default = 4)] rows: i64,
+    #[props(default)] number: bool,
+    /// Whether the phone's keyboard starts each word with a capital.
+    #[props(default)]
+    capitals: bool,
     #[props(default)] first: bool,
     /// What is in it when nothing was typed yet.
     #[props(default)]
@@ -277,9 +273,9 @@ fn Kept(
 ) -> Element {
     let app = use_context::<App>();
     let key = format!("{form}{name}");
-    let start = use_hook(|| Some(app.draft(&key)).filter(|text| !text.is_empty()));
-    let start = start.unwrap_or(known);
-    let keep = move |event: Event<FormData>| app.keep_draft(&key, event.value());
+    let start = use_hook(|| app.draft(&key));
+    let start = start.unwrap_or_else(|| known.clone());
+    let keep = move |event: Event<FormData>| app.keep_draft(&key, event.value(), &known);
     let mounted = move |event| {
         if first {
             focus(event);
@@ -289,17 +285,64 @@ fn Kept(
         label {
             "{label}"
             if long {
-                textarea { name, rows: 4, placeholder: hint, initial_value: "{start}", oninput: keep, onmounted: mounted }
+                textarea { name, rows, placeholder: hint, initial_value: "{start}", oninput: keep, onmounted: mounted }
             } else {
-                input { name, placeholder: hint, initial_value: "{start}", oninput: keep, onmounted: mounted }
+                input {
+                    name,
+                    placeholder: hint,
+                    inputmode: if number { "numeric" },
+                    autocapitalize: if capitals { "words" },
+                    initial_value: "{start}",
+                    oninput: keep,
+                    onmounted: mounted,
+                }
             }
         }
     }
 }
 
-/// The start of the names of the drafts of a form.
-fn form_name(profile: &Profile, form: &str) -> String {
-    format!("{} {} {form} ", profile.sort.folder(), profile.id)
+/// A list to choose from that remembers the choice in the same way. Each choice has the text
+/// that is shown after it.
+#[component]
+fn KeptChoice(
+    form: String,
+    name: &'static str,
+    label: String,
+    choices: Vec<(String, String)>,
+    #[props(default)] first: bool,
+    /// What is chosen when nothing was chosen yet.
+    #[props(default)]
+    known: String,
+    #[props(default)] onchoose: EventHandler<String>,
+) -> Element {
+    let app = use_context::<App>();
+    let key = format!("{form}{name}");
+    let start = use_hook(|| app.draft(&key));
+    let start = start.unwrap_or_else(|| known.clone());
+    let keep = move |event: Event<FormData>| {
+        app.keep_draft(&key, event.value(), &known);
+        onchoose.call(event.value());
+    };
+    let mounted = move |event| {
+        if first {
+            focus(event);
+        }
+    };
+    rsx! {
+        label {
+            "{label}"
+            select { name, onchange: keep, onmounted: mounted,
+                for (value , shown) in choices {
+                    option { key: "{value}", value: "{value}", selected: value == start, "{shown}" }
+                }
+            }
+        }
+    }
+}
+
+/// The start of the names of the drafts of a form for a profile.
+fn form_name(profile: &Profile, form: &Adding) -> String {
+    form.form(profile.sort, &profile.id)
 }
 
 /// The buttons under a form. Cancelling forgets what was typed.
@@ -322,7 +365,7 @@ fn Buttons(form: String, #[props(default = "Add")] add: &'static str) -> Element
 fn QuoteForm(profile: Profile) -> Element {
     let app = use_context::<App>();
     let mut error = use_signal(String::new);
-    let form = form_name(&profile, "quote");
+    let form = form_name(&profile, &Adding::Quote);
     let name = profile.name.clone();
     let own = form.clone();
     let submit = move |event: Event<FormData>| {
@@ -347,10 +390,12 @@ fn QuoteForm(profile: Profile) -> Element {
 fn NoteForm(profile: Profile) -> Element {
     let app = use_context::<App>();
     let mut error = use_signal(String::new);
-    let form = form_name(&profile, "note");
+    let form = form_name(&profile, &Adding::Note);
     let titles = profile.sections.iter().map(|section| section.title.clone());
-    let titles: Vec<String> = titles
-        .filter(|title| profiles::takes_notes(title) && title != NOTES)
+    let titles = titles.filter(|title| profiles::takes_notes(title) && title != NOTES);
+    let titles: Vec<(String, String)> = std::iter::once(NOTES.to_string())
+        .chain(titles)
+        .map(|title| (title.clone(), title))
         .collect();
     let own = form.clone();
     let submit = move |event: Event<FormData>| {
@@ -369,16 +414,8 @@ fn NoteForm(profile: Profile) -> Element {
         form { class: "mark-form", onsubmit: submit, onmounted: show,
             Kept { form: form.clone(), name: "text", label: "Note", long: true, first: true }
             Wrong { error: error() }
-            if !titles.is_empty() {
-                label {
-                    "Goes under"
-                    select { name: "section",
-                        option { value: NOTES, "{NOTES}" }
-                        for title in titles {
-                            option { key: "{title}", value: "{title}", "{title}" }
-                        }
-                    }
-                }
+            if titles.len() > 1 {
+                KeptChoice { form: form.clone(), name: "section", label: "Goes under", choices: titles, known: NOTES }
             }
             Buttons { form }
         }
@@ -389,19 +426,26 @@ fn NoteForm(profile: Profile) -> Element {
 fn RelationshipForm(profile: Profile) -> Element {
     let app = use_context::<App>();
     let mut error = use_signal(String::new);
-    let mut chosen = use_signal(String::new);
-    let form = form_name(&profile, "relationship");
+    let form = form_name(&profile, &Adding::Relationship);
     let notes = app.notes.read();
     let others = notes.profiles.iter();
     let others: Vec<String> = others
         .filter(|other| other.sort == Sort::Character && other.id != profile.id)
         .map(|other| other.name.clone())
         .collect();
+    let mut chosen = use_signal(|| {
+        let kept = app.draft(&format!("{form}name"));
+        kept.filter(|name| others.contains(name))
+            .unwrap_or_default()
+    });
     if others.is_empty() {
         return rsx! {
             p { "There is no other character yet. Make a profile for them first." }
         };
     }
+    let none = (String::new(), "Choose a character".to_string());
+    let others = others.into_iter().map(|other| (other.clone(), other));
+    let others: Vec<_> = std::iter::once(none).chain(others).collect();
     let known = profile.relation(&chosen.read());
     let name = profile.name.clone();
     let own = form.clone();
@@ -430,17 +474,16 @@ fn RelationshipForm(profile: Profile) -> Element {
     };
     rsx! {
         form { class: "mark-form", onsubmit: submit, onmounted: show,
-            label {
-                "{name} and"
-                select { name: "name", onmounted: focus, onchange: move |event| { error.set(String::new()); chosen.set(event.value()) },
-                    option { value: "", "Choose a character" }
-                    for other in others {
-                        option { key: "{other}", value: "{other}", "{other}" }
-                    }
-                }
+            KeptChoice {
+                form: form.clone(),
+                name: "name",
+                label: "{name} and",
+                choices: others,
+                first: true,
+                onchoose: move |other| { error.set(String::new()); chosen.set(other) },
             }
             for other in [other] {
-                Kept { key: "{other}", form: "{form}{other} ", name: "kind", label: "What {them} is to {name}", hint: "Such as: his brother", known: known.clone().unwrap_or_default() }
+                Kept { key: "{other}", form: "{form}{other}\n", name: "kind", label: "What {them} is to {name}", hint: "Such as: his brother", known: known.clone().unwrap_or_default() }
             }
             Kept { form: form.clone(), name: "text", label: if already { "Something to add about it (optional)" } else { "More about it (optional)" }, long: true }
             Wrong { error: error() }
@@ -451,7 +494,7 @@ fn RelationshipForm(profile: Profile) -> Element {
 
 /// Fills in one fact, and checks it.
 #[component]
-fn DetailForm(profile: Profile, chosen: Option<&'static str>) -> Element {
+fn DetailForm(profile: Profile, chosen: Option<String>) -> Element {
     let app = use_context::<App>();
     let mut error = use_signal(String::new);
     let sort = profile.sort;
@@ -460,8 +503,16 @@ fn DetailForm(profile: Profile, chosen: Option<&'static str>) -> Element {
         Sort::Character => "Such as: hometown",
         Sort::Location => "Such as: who owns it",
     };
-    let mut key = use_signal(|| chosen.unwrap_or(details[0].key).to_string());
-    let form = form_name(&profile, "detail");
+    let choose = chosen.is_none();
+    let all = form_name(&profile, &Adding::Detail(None));
+    let mut key = use_signal(|| {
+        // Without a choice it is the one that something was typed in
+        let keys = details.iter().map(|detail| detail.key).chain(["other"]);
+        let started = |key: &&str| app.has_draft(&format!("{all}{key}\n"));
+        let started = keys.into_iter().find(started).unwrap_or(details[0].key);
+        chosen.unwrap_or_else(|| started.to_string())
+    });
+    let form = format!("{all}{key}\n");
     let detail = profile.sort.detail(&key.read());
     let own = form.clone();
     let boxes = profile.clone();
@@ -501,19 +552,19 @@ fn DetailForm(profile: Profile, chosen: Option<&'static str>) -> Element {
     };
     rsx! {
         form { class: "mark-form", novalidate: true, onsubmit: submit, onmounted: show,
-            if chosen.is_none() {
+            if choose {
                 label {
                     "Detail"
                     select { name: "detail", onmounted: focus, onchange: move |event| { error.set(String::new()); key.set(event.value()) },
                         for detail in details {
-                            option { key: "{detail.key}", value: detail.key, "{detail.name}" }
+                            option { key: "{detail.key}", value: detail.key, selected: *key.read() == detail.key, "{detail.name}" }
                         }
-                        option { value: "other", "Something else…" }
+                        option { value: "other", selected: *key.read() == "other", "Something else…" }
                     }
                 }
             }
             if let Some(detail) = detail {
-                Value { key: "{detail.key}", detail, profile: boxes, focused: chosen.is_some() }
+                Value { key: "{detail.key}", form: form.clone(), detail, profile: boxes, focused: !choose }
             } else {
                 Kept { form: form.clone(), name: "label", label: "What it is", hint: example, first: true }
                 Kept { form: form.clone(), name: "text", label: "What it says" }
@@ -526,50 +577,37 @@ fn DetailForm(profile: Profile, chosen: Option<&'static str>) -> Element {
 
 /// The box or boxes for a fact, with what the file says now.
 #[component]
-fn Value(detail: &'static Detail, profile: Profile, focused: bool) -> Element {
-    let mounted = move |event| {
-        if focused {
-            focus(event);
-        }
-    };
-    let now = profile.text(detail.key);
-    let name = detail.name;
+fn Value(form: String, detail: &'static Detail, profile: Profile, focused: bool) -> Element {
+    let known = profile.text(detail.key);
+    let label = detail.name;
     match detail.input {
         Input::Age if profile.by_act() => rsx! {
             for (at , (act , name)) in ACTS.into_iter().enumerate() {
-                label { key: "{act}",
-                    "Age in {name}"
-                    input { name: act, inputmode: "numeric", initial_value: profile.age(act), onmounted: move |event| if at == 0 { mounted(event) } }
-                }
+                Kept { key: "{act}", form: form.clone(), name: act, label: "Age in {name}", number: true, known: profile.age(act), first: focused && at == 0 }
             }
         },
-        Input::Choice(choices) => rsx! {
-            label {
-                "{name}"
-                select { name: "value", onmounted: mounted,
-                    option { value: "", "Not filled in" }
-                    for (code , shown) in choices.iter() {
-                        option { key: "{code}", value: *code, selected: *code == now, "{shown}" }
-                    }
-                }
+        Input::Choice(choices) => {
+            let none = (String::new(), "Not filled in".to_string());
+            let choices = choices
+                .iter()
+                .map(|(code, shown)| (code.to_string(), shown.to_string()));
+            let choices: Vec<_> = std::iter::once(none).chain(choices).collect();
+            rsx! {
+                KeptChoice { form, name: "value", label, choices, known, first: focused }
             }
-        },
+        }
         Input::Text => rsx! {
-            label {
-                "{name}"
-                textarea { name: "value", rows: 5, initial_value: "{now}", onmounted: mounted }
-            }
+            Kept { form, name: "value", label, long: true, rows: 5, known, first: focused }
         },
         input => rsx! {
-            label {
-                "{name}"
-                input {
-                    name: "value",
-                    inputmode: if input == Input::Age { "numeric" },
-                    placeholder: if input == Input::Cues { "With a comma between two names" },
-                    initial_value: "{now}",
-                    onmounted: mounted,
-                }
+            Kept {
+                form,
+                name: "value",
+                label,
+                number: input == Input::Age,
+                hint: if input == Input::Cues { "With a comma between two names" } else { "" },
+                known,
+                first: focused,
             }
         },
     }
@@ -627,9 +665,17 @@ fn Shown(piece: Piece) -> Element {
 #[component]
 fn SectionForm(profile: Profile, section: Section) -> Element {
     let app = use_context::<App>();
-    // The text it started from, even if the file changes in the meantime
+    let form = form_name(&profile, &Adding::Section(section.title.clone()));
+    let (text_key, was_key) = (format!("{form}text"), format!("{form}was"));
+    // What the file says now is what gets replaced, even if it changes while this is open
     let was = use_hook(|| section.text.clone());
-    let start = was.clone();
+    // And this is what it said when the words were typed that are still here
+    let since = use_hook(|| {
+        let kept = app.draft(&text_key).and(app.draft(&was_key));
+        kept.unwrap_or_else(|| was.clone())
+    });
+    let (start, own) = (was.clone(), form.clone());
+    let changed = (since != was).then(|| was.clone());
     let submit = move |event: Event<FormData>| {
         event.prevent_default();
         let change = Change::Section {
@@ -637,15 +683,18 @@ fn SectionForm(profile: Profile, section: Section) -> Element {
             was: was.clone(),
             now: typed(&event, "text").replace("\r\n", "\n"),
         };
-        app.add_to_profile(&profile, change, String::from("section "));
+        app.add_to_profile(&profile, change, own.clone());
     };
     rsx! {
         form { class: "mark-form", onsubmit: submit, onmounted: show,
-            label {
-                "The text of this part. Empty it to take the part away."
-                textarea { name: "text", rows: 12, initial_value: "{start}", onmounted: focus }
+            div { class: "kept-box", oninput: move |_| app.keep(&was_key, since.clone()),
+                Kept { form: form.clone(), name: "text", label: "The text of this part. Empty it to take the part away.", long: true, rows: 12, known: start, first: true }
             }
-            Buttons { form: "section ", add: "Save" }
+            if let Some(now) = changed {
+                p { role: "alert", "This part has changed since you started on this. Save puts your words in place of what it says now:" }
+                p { class: "changed", "{now}" }
+            }
+            Buttons { form, add: "Save" }
         }
     }
 }

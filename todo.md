@@ -72,11 +72,13 @@
 [x] - one folder per script in src/content/scripts/
 [x] - script editor: profiles of characters and locations, with quotes, notes, details and relationships to add
 [x] - script editor: tests that press the buttons by name (cargo test --features screens)
+[x] - script editor: forms keep what was typed when the app closes
 [x] - script editor: Android app
 [x] - script editor: put the Android app on Jon's phone and sync the script with Syncthing
 [ ] - threads: write descriptions for the six threads that have none (finchley-characterization, institution-absurdity, institution-records, institution-surveillance, john-survival, ringo-thread)
 [ ] - character stats on the website: count names exactly ("john" also counts Glyn Johns, "george" also counts George Martin)
 [ ] - script editor: remove the browser version (/write) once the desktop app has proved itself
+[ ] - script editor: put the version that keeps half-filled forms on Jon's phone (his phone was offline on 2026-12-30)
 [x] - script editor: install the desktop app on the laptop (scripts/install-script-editor --to laptop)
 [ ] - "A Cold, Hard Place" stays out for now (Jon, 2026-12-29), kept in its cut-scenes folder: maybe find a home for Ringo's "We used to laugh" and John's "playing the corpse for the cameras"
 [ ] - scene pages: lines with *italics* show their a-/d- codes

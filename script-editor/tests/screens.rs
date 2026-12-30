@@ -31,6 +31,8 @@ const PHONE: &str = "412x860";
 /// The app with a script of its own. Everything is gone when dropped.
 struct App {
     folder: PathBuf,
+    size: String,
+    display: String,
     screen: Child,
     window: Child,
     orders: Option<ChildStdin>,
@@ -65,10 +67,30 @@ impl App {
         BufReader::new(screen.stdout.take().unwrap())
             .read_line(&mut number)
             .unwrap();
+        let display = format!(":{}", number.trim());
+        let (window, orders, answers) = App::window(&folder, &display, size);
+        let app = App {
+            folder,
+            size: size.into(),
+            display,
+            screen,
+            orders,
+            window,
+            answers,
+        };
+        app.sees("The shed is dark.");
+        app
+    }
+
+    fn window(
+        folder: &Path,
+        display: &str,
+        size: &str,
+    ) -> (Child, Option<ChildStdin>, Receiver<String>) {
         let mut window = Command::new(env!("CARGO_BIN_EXE_wready-script"))
             .env_remove("WAYLAND_DISPLAY")
             .env_remove("DBUS_SESSION_BUS_ADDRESS")
-            .env("DISPLAY", format!(":{}", number.trim()))
+            .env("DISPLAY", display)
             .env("GDK_BACKEND", "x11")
             .env("NO_AT_BRIDGE", "1")
             .env("WEBKIT_DISABLE_COMPOSITING_MODE", "1")
@@ -91,15 +113,27 @@ impl App {
                 }
             }
         });
-        let app = App {
-            folder,
-            screen,
-            orders: window.stdin.take(),
-            window,
-            answers,
-        };
-        app.sees("The shed is dark.");
-        app
+        let orders = window.stdin.take();
+        (window, orders, answers)
+    }
+
+    /// Ends the app without warning, as Android does, and opens it again. What was typed is
+    /// in its file by then, `last` included.
+    #[track_caller]
+    fn ended_after(&mut self, last: &str) {
+        let end = Instant::now() + Duration::from_secs(6);
+        while !self.drafts().contains(last) {
+            assert!(Instant::now() < end, "the drafts say: {}", self.drafts());
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        self.window.kill().unwrap();
+        self.window.wait().unwrap();
+        (self.window, self.orders, self.answers) =
+            App::window(&self.folder, &self.display, &self.size);
+        self.sees("The shed is dark.");
+    }
+    fn drafts(&self) -> String {
+        fs::read_to_string(self.folder.join("state/wready-script/drafts")).unwrap_or_default()
     }
 
     /// Does one thing in the window, which waits up to six seconds until it can.
@@ -339,6 +373,169 @@ fn a_relationship_waits_until_it_is_added() {
             && text.contains("his boss")
             && text.contains("Pays late.")
     });
+}
+
+/// What someone typed in a form is there again when the app was ended, and is not added twice.
+fn a_relationship_survives(name: &str, size: &str) {
+    let mut app = App::start(name, size);
+    let before = app.file(JIMMY);
+    if size == PHONE {
+        app.press("Threads");
+        app.press_in("About this place in the script", "JIMMY");
+    } else {
+        app.press("Characters");
+        app.press_in("Characters and locations", "Jimmy");
+    }
+    app.press("Relationship");
+    app.choose("Jimmy and", "Gary");
+    app.fill("What Gary is to Jimmy", "his boss");
+    app.fill("More about it (optional)", "Pays late.");
+    app.ended_after("Pays late.");
+    // The form is open again, with everything in it
+    assert_eq!(app.value("Jimmy and"), "Gary");
+    assert_eq!(app.value("What Gary is to Jimmy"), "his boss");
+    assert_eq!(app.value("More about it (optional)"), "Pays late.");
+    assert_eq!(app.file(JIMMY), before);
+    app.press("Add");
+    app.saved(JIMMY, |text| {
+        text.contains("his boss") && text.contains("Pays late.")
+    });
+    app.sees("Added to Relationships");
+    app.ended_after("\"texts\":{}");
+    app.gone("Characters and locations");
+    app.gone("More about it");
+}
+
+#[test]
+fn a_relationship_survives_the_end_of_the_app() {
+    a_relationship_survives("kept", COMPUTER);
+}
+
+#[test]
+fn a_relationship_survives_the_end_of_the_app_on_a_phone() {
+    a_relationship_survives("kept-phone", PHONE);
+}
+
+#[test]
+fn every_form_of_a_profile_keeps_what_was_typed() {
+    let mut app = App::start("kept-all", COMPUTER);
+    let shelf = "Characters and locations";
+    app.press("Characters");
+    app.press("New character");
+    app.fill("Name", "Aunt Lou");
+    app.ended_after("Aunt Lou");
+    assert_eq!(app.value("Name"), "Aunt Lou");
+    app.press("Cancel");
+
+    app.press_in(shelf, "Mia");
+    app.press("Quote");
+    app.fill("Something Mia says", "Not today.");
+    app.press("Note");
+    app.fill("Note", "Hates boats.");
+    app.press("Detail");
+    app.choose("Detail", "Age");
+    app.fill("Age in Act 2", "27");
+    app.ended_after("27");
+    assert_eq!(app.value("Detail"), "Age");
+    assert_eq!(app.value("Age in Act 1"), "25");
+    assert_eq!(app.value("Age in Act 2"), "27");
+    app.press("Save");
+    app.saved("cold-water/characters/mia.md", |text| {
+        text.contains("act_2: 27")
+    });
+    app.press("Note");
+    assert_eq!(app.value("Note"), "Hates boats.");
+    app.press("Cancel");
+    app.press("Quote");
+    assert_eq!(app.value("Something Mia says"), "Not today.");
+    // Closed, so it stays closed, but the words are kept
+    app.press_in(shelf, "Close");
+    app.ended_after("\"shelf\":null");
+    app.press("Characters");
+    app.press_in(shelf, "Mia");
+    app.press("Quote");
+    assert_eq!(app.value("Something Mia says"), "Not today.");
+    app.press("Note");
+    assert_eq!(app.value("Note"), "");
+}
+
+#[test]
+fn the_text_of_a_part_is_kept_and_says_when_the_file_changed() {
+    let mut app = App::start("kept-part", COMPUTER);
+    let text = "The text of this part. Empty it to take the part away.";
+    let before = app.file(JIMMY);
+    app.press("Characters");
+    app.press_in("Characters and locations", "Jimmy");
+    app.press("Edit Notes");
+    app.fill(text, "- Always early.");
+    app.ended_after("Always early.");
+    assert_eq!(app.value(text), "- Always early.");
+    app.gone("This part has changed");
+    // The other computer writes something in the same part
+    let other = before.replace("Always late.", "Always lost.");
+    fs::write(app.path(JIMMY), &other).unwrap();
+    app.ended_after("Always early.");
+    assert_eq!(app.value(text), "- Always early.");
+    app.sees("This part has changed");
+    app.sees("Always lost.");
+    assert_eq!(app.file(JIMMY), other);
+    app.press("Save");
+    app.saved(JIMMY, |text| {
+        text == before.replace("Always late.", "Always early.")
+    });
+    app.press("Edit Notes");
+    app.gone("This part has changed");
+    app.fill(text, "- Never mind.");
+    app.press("Cancel");
+    app.press("Edit Notes");
+    assert_eq!(app.value(text), "- Always early.");
+}
+
+fn a_thread_survives(name: &str, size: &str) {
+    let mut app = App::start(name, size);
+    if size == PHONE {
+        app.press("Threads");
+    } else {
+        app.press_in("Scenes", "1 Shed");
+    }
+    app.press("Add a thread");
+    app.choose("Thread", "A new thread…");
+    app.fill("Name of the new thread", "The dog");
+    app.choose("In this scene it", "sets up");
+    app.fill("Note (optional)", "Only heard.");
+    app.ended_after("Only heard.");
+    assert_eq!(app.value("Thread"), "A new thread…");
+    assert_eq!(app.value("Name of the new thread"), "The dog");
+    assert_eq!(app.value("In this scene it"), "sets up");
+    assert_eq!(app.value("Note (optional)"), "Only heard.");
+    app.press_in("About this place in the script", "Add");
+    app.saved("cold-water/threads/the-dog.md", |text| {
+        text.contains("effect: setup") && text.contains("Only heard.")
+    });
+
+    // Changing what is there already, inside the thread
+    app.press("The ladder opens");
+    app.press("Change");
+    app.fill("Note (optional)", "It is gone.");
+    app.ended_after("It is gone.");
+    assert_eq!(app.value("Note (optional)"), "It is gone.");
+    assert_eq!(app.value("In this scene it"), "opens");
+    app.press_in("About this place in the script", "Save");
+    app.saved("cold-water/threads/the-ladder.md", |text| {
+        text.contains("It is gone.")
+    });
+    app.ended_after("\"texts\":{}");
+    app.gone("Note (optional)");
+}
+
+#[test]
+fn a_thread_form_survives_the_end_of_the_app() {
+    a_thread_survives("kept-thread", COMPUTER);
+}
+
+#[test]
+fn a_thread_form_survives_the_end_of_the_app_on_a_phone() {
+    a_thread_survives("kept-thread-phone", PHONE);
 }
 
 #[test]

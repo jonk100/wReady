@@ -1,7 +1,7 @@
 //! What the window knows, and everything it can do with it.
 
-use std::collections::{BTreeMap, HashMap};
-use std::path::PathBuf;
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use anyhow::Result;
@@ -21,6 +21,7 @@ use crate::threads::Change;
 
 const SAVE_DELAY: Duration = Duration::from_millis(700);
 const RETRY_DELAY: Duration = Duration::from_secs(4);
+const DRAFT_DELAY: Duration = Duration::from_millis(300);
 
 /// A line as the typing area knows it. `from` is a place in [`Scene::sources`].
 #[derive(Serialize, Deserialize)]
@@ -183,13 +184,19 @@ pub struct EarlierOrder {
 }
 
 /// The form that says what a scene does to a thread.
-#[derive(Clone, PartialEq)]
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
 pub struct Marking {
     pub scene: String,
     /// The thread, when it is already chosen.
     pub thread: Option<String>,
     /// What to change, or nothing to add something new.
     pub was: Option<Moment>,
+}
+impl Marking {
+    /// The start of the names of the drafts of this form.
+    pub fn form(&self) -> String {
+        format!("thread\n{}\n", json!(self))
+    }
 }
 
 /// Which thread to mark.
@@ -219,7 +226,7 @@ pub struct Done {
 }
 
 /// The form that is open in the shelf.
-#[derive(Clone, PartialEq)]
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
 pub enum Adding {
     /// A new profile, with the name if it is known already.
     Profile(String),
@@ -227,9 +234,69 @@ pub enum Adding {
     Note,
     Relationship,
     /// A fact, with its key if it is chosen already.
-    Detail(Option<&'static str>),
+    Detail(Option<String>),
     /// All the text of one section.
     Section(String),
+}
+impl Adding {
+    /// The start of the names of the drafts of this form, for a profile or for a new one in a
+    /// script. The parts end in a line break, which none of them has inside.
+    pub fn form(&self, sort: Sort, id: &str) -> String {
+        let form = match self {
+            Adding::Profile(name) => format!("new\n{name}"),
+            Adding::Quote => "quote".into(),
+            Adding::Note => "note".into(),
+            Adding::Relationship => "relationship".into(),
+            Adding::Detail(_) => "detail".into(),
+            Adding::Section(title) => format!("section\n{title}"),
+        };
+        format!("{}\n{id}\n{form}\n", sort.folder())
+    }
+}
+
+/// Words typed in forms that aren't added yet, by form and box, with the form that is open.
+/// They are in a file, because Android can end the app at any time.
+#[derive(Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+struct Drafts {
+    texts: BTreeMap<String, String>,
+    /// The script, and the form that is open in the shelf with its profile.
+    shelf: Option<(String, Sort, Option<String>, Adding)>,
+    /// The script, and the form about a thread.
+    marking: Option<(String, Marking)>,
+    /// Whether the panel with the threads is open over the script.
+    beside: bool,
+}
+impl Drafts {
+    fn read() -> Drafts {
+        let text = std::fs::read_to_string(own_file("drafts")).unwrap_or_default();
+        serde_json::from_str(&text).unwrap_or_default()
+    }
+
+    fn has(&self, form: &str) -> bool {
+        self.texts.keys().any(|key| key.starts_with(form))
+    }
+
+    /// The form that was open in the shelf, if something was typed in it.
+    fn open_shelf(&self, open: &str, notes: &Notes) -> Option<Shelf> {
+        let (project, sort, id, adding) = self.shelf.clone()?;
+        let there = match &id {
+            Some(id) => notes.profiles.iter().any(|p| p.sort == sort && p.id == *id),
+            None => matches!(adding, Adding::Profile(_)),
+        };
+        let form = adding.form(sort, id.as_ref().unwrap_or(&project));
+        (project == open && there && self.has(&form)).then_some(Shelf {
+            sort,
+            open: id,
+            adding: Some(adding),
+            done: None,
+        })
+    }
+
+    fn open_marking(&self, open: &str) -> Option<Marking> {
+        let (project, marking) = self.marking.clone()?;
+        (project == open && self.has(&marking.form())).then_some(marking)
+    }
 }
 
 /// What opens over the script. On a computer only the scripts do: the rest is always there.
@@ -274,8 +341,11 @@ pub struct App {
     pub marking: Signal<Option<Marking>>,
     pub drawer: Signal<Option<Drawer>>,
     pub shelf: Signal<Option<Shelf>>,
-    /// Words typed in the forms of the shelf that aren't added yet, by form and box.
-    drafts: CopyValue<HashMap<String, String>>,
+    /// Words typed in forms that aren't added yet.
+    drafts: CopyValue<BTreeMap<String, String>>,
+    drafts_waiting: CopyValue<bool>,
+    /// What the file with the drafts says.
+    drafts_written: CopyValue<String>,
 }
 
 /// Runs work that belongs to the window. Work started with `spawn` ends when the button or
@@ -321,18 +391,30 @@ struct Places {
 }
 impl Places {
     fn read() -> Places {
-        let text = std::fs::read_to_string(last_place_file()).unwrap_or_default();
+        let text = std::fs::read_to_string(own_file("last-place")).unwrap_or_default();
         serde_json::from_str(&text).unwrap_or_default()
     }
 }
 
-fn last_place_file() -> PathBuf {
+/// A file the app keeps for itself on this device.
+fn own_file(name: &str) -> PathBuf {
     #[cfg(target_os = "android")]
-    return folder().join(".last-place");
+    return folder().join(format!(".{name}"));
     #[cfg(not(target_os = "android"))]
     variable("XDG_STATE_HOME")
         .unwrap_or_else(|| home().join(".local/state"))
-        .join("wready-script/last-place")
+        .join("wready-script")
+        .join(name)
+}
+
+/// Writes next to the file and then renames, so ending the app halfway leaves the earlier one.
+fn write_own(path: &Path, text: &str) -> std::io::Result<()> {
+    if let Some(folder) = path.parent() {
+        std::fs::create_dir_all(folder)?;
+    }
+    let half = path.with_extension("new");
+    std::fs::write(&half, text)?;
+    std::fs::rename(&half, path)
 }
 
 /// The order of the scenes with one of them somewhere else: before another scene, or at the
@@ -404,6 +486,10 @@ impl App {
             .ok_or_else(|| anyhow::anyhow!("There are no scenes yet."))?
             .clone();
         let opened = Opened::read(&library, &project)?;
+        let drafts = Drafts::read();
+        let shelf = drafts.open_shelf(&project, &opened.notes);
+        let marking = drafts.open_marking(&project);
+        let drawer = (marking.is_some() && drafts.beside).then_some(Drawer::Beside);
 
         Ok(App {
             title: Signal::new(opened.title),
@@ -418,10 +504,12 @@ impl App {
             notice: Signal::new(None),
             form: Signal::new(None),
             moving: Signal::new(None),
-            marking: Signal::new(None),
-            drawer: Signal::new(None),
-            shelf: Signal::new(None),
-            drafts: CopyValue::new(HashMap::new()),
+            marking: Signal::new(marking),
+            drawer: Signal::new(drawer),
+            shelf: Signal::new(shelf),
+            drafts: CopyValue::new(drafts.texts),
+            drafts_waiting: CopyValue::new(false),
+            drafts_written: CopyValue::new(String::new()),
         })
     }
 
@@ -616,7 +704,8 @@ impl App {
         self.load(&ids);
         let place = self.at.peek().clone();
         if let Some(place) = place {
-            self.go(&place.id);
+            // Not with `go`: that would close the panel with a form that was left open
+            self.tell(json!({ "go": { "id": place.id } }));
         }
     }
 
@@ -628,15 +717,11 @@ impl App {
             .as_ref()
             .map(|at| at.id.clone())
             .unwrap_or_default();
-        let path = last_place_file();
         let mut places = Places::read();
         places.open = self.project.peek().clone();
         places.places.insert(places.open.clone(), (view, id));
         // Losing this only means starting at the top next time
-        if let Some(folder) = path.parent() {
-            let _ = std::fs::create_dir_all(folder);
-        }
-        let _ = std::fs::write(path, json!(places).to_string());
+        let _ = write_own(&own_file("last-place"), &json!(places).to_string());
     }
 
     /* ── More than one script ── */
@@ -850,6 +935,7 @@ impl App {
 
     /// Saves everything now. False when something can't be saved.
     pub async fn save_all(self) -> bool {
+        self.write_drafts();
         // A second round for what was typed, or was already being saved, during the first
         for _ in 0..3 {
             while self.scenes.peek().iter().any(|scene| scene.saving) {
@@ -1256,7 +1342,8 @@ impl App {
     }
 
     /// Says what a scene does to a thread, in place of what it did before, if anything.
-    pub fn mark(self, mark: Mark, was: Option<Moment>, now: Moment) {
+    /// `form` is the start of the names of its drafts.
+    pub fn mark(self, mark: Mark, was: Option<Moment>, now: Moment, form: String) {
         run(async move {
             let done = self.change_notes(move |library, project| match (mark, was) {
                 (Mark::New(title, character), _) => {
@@ -1268,12 +1355,13 @@ impl App {
                 (Mark::Known(id), None) => library.mark(&id, &Change::Add(now)).map(|_| ()),
             });
             if done.await.is_some() {
+                self.drop_drafts(&form);
                 self.stop_marking();
             }
         });
     }
 
-    pub fn remove_mark(self, id: String, title: String, was: Moment) {
+    pub fn remove_mark(self, id: String, title: String, was: Moment, form: String) {
         run(async move {
             let thread = id.clone();
             let done = self
@@ -1282,6 +1370,7 @@ impl App {
             let Some((back, known)) = done else {
                 return;
             };
+            self.drop_drafts(&form);
             self.stop_marking();
             let mut notice = self.notice;
             notice.set(Some(Notice {
@@ -1387,19 +1476,74 @@ impl App {
         }
     }
 
+    /* ── Words that aren't added yet ── */
+
     /// What was typed in a box before the form was closed without adding it.
-    pub fn draft(self, key: &str) -> String {
-        self.drafts.peek().get(key).cloned().unwrap_or_default()
+    pub fn draft(self, key: &str) -> Option<String> {
+        self.drafts.peek().get(key).cloned()
     }
-    pub fn keep_draft(self, key: &str, text: String) {
+    /// Whether something was typed in a form.
+    pub fn has_draft(self, form: &str) -> bool {
+        self.drafts.peek().keys().any(|key| key.starts_with(form))
+    }
+    /// Keeps what was typed in a box. `known` is what is in it without typing.
+    pub fn keep_draft(self, key: &str, text: String, known: &str) {
+        let mut drafts = self.drafts;
+        if text == known {
+            drafts.write().remove(key);
+            self.write_drafts_soon();
+        } else {
+            self.keep(key, text);
+        }
+    }
+    pub fn keep(self, key: &str, text: String) {
         let mut drafts = self.drafts;
         drafts.write().insert(key.to_string(), text);
+        self.write_drafts_soon();
+    }
+    fn write_drafts_soon(self) {
+        let mut waiting = self.drafts_waiting;
+        if !waiting.replace(true) {
+            run(async move {
+                sleep(DRAFT_DELAY).await;
+                waiting.set(false);
+                self.write_drafts();
+            });
+        }
     }
     /// Forgets what was typed in the boxes of a form.
     pub fn drop_drafts(self, form: &str) {
         let mut drafts = self.drafts;
         drafts.write().retain(|key, _| !key.starts_with(form));
+        self.write_drafts();
     }
+
+    /// Notes which form is open, each time another one opens or closes.
+    pub fn remember_forms(self) {
+        let _ = (self.shelf.read(), self.marking.read(), self.drawer.read());
+        self.write_drafts();
+    }
+
+    fn write_drafts(self) {
+        let project = self.project.peek().clone();
+        let shelf = self.shelf.peek().clone();
+        let shelf = shelf.and_then(|shelf| Some((shelf.sort, shelf.open, shelf.adding?)));
+        let marking = self.marking.peek().clone();
+        let drafts = Drafts {
+            texts: self.drafts.peek().clone(),
+            shelf: shelf.map(|(sort, id, adding)| (project.clone(), sort, id, adding)),
+            marking: marking.map(|marking| (project, marking)),
+            beside: *self.drawer.peek() == Some(Drawer::Beside),
+        };
+        let text = json!(drafts).to_string();
+        let mut written = self.drafts_written;
+        // The words stay in the form when this fails, and the next change tries again
+        if *written.peek() != text && write_own(&own_file("drafts"), &text).is_ok() {
+            written.set(text);
+        }
+    }
+
+    /* ── Changes to a profile ── */
 
     /// Writes something in a profile. `form` is the start of the names of its drafts.
     pub fn add_to_profile(self, profile: &Profile, change: Addition, form: String) {
@@ -1438,7 +1582,7 @@ impl App {
         });
     }
 
-    pub fn new_profile(self, sort: Sort, name: String, group: String) {
+    pub fn new_profile(self, sort: Sort, name: String, group: String, form: String) {
         run(async move {
             let done = self.change_notes(move |library, project| {
                 library.new_profile(project, sort, &name, &group)
@@ -1446,6 +1590,7 @@ impl App {
             let Some((id, known)) = done.await else {
                 return;
             };
+            self.drop_drafts(&form);
             self.on_shelf(|shelf| {
                 shelf.open = Some(id.clone());
                 shelf.adding = None;
@@ -1524,7 +1669,7 @@ impl App {
 }
 
 /// A file name that isn't taken: `Script.pdf`, then `Script (2).pdf`.
-fn free_name(folder: &std::path::Path, name: &str) -> PathBuf {
+fn free_name(folder: &Path, name: &str) -> PathBuf {
     let first = folder.join(format!("{name}.pdf"));
     if !first.exists() {
         return first;
