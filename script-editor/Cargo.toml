@@ -6,6 +6,14 @@ edition = "2024"
 rust-version = "1.100"
 publish = false
 
+[features]
+# Lets tests/screens.rs use the window. Never in the installed app.
+screens = []
+
+[[test]]
+name = "screens"
+required-features = ["screens"]
+
 [dependencies]
 anyhow = "1.0.105"
 base64 = "0.22.1"

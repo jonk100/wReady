@@ -71,6 +71,7 @@
 [x] - script editor: more than one script, with a list to switch and start new ones, and adding episodes
 [x] - one folder per script in src/content/scripts/
 [x] - script editor: profiles of characters and locations, with quotes, notes, details and relationships to add
+[x] - script editor: tests that press the buttons by name (cargo test --features screens)
 [x] - script editor: Android app
 [x] - script editor: put the Android app on Jon's phone and sync the script with Syncthing
 [ ] - threads: write descriptions for the six threads that have none (finchley-characterization, institution-absurdity, institution-records, institution-surveillance, john-survival, ringo-thread)

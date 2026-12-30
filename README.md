@@ -54,7 +54,7 @@ Install or update it with `scripts/install-script-editor`, or `scripts/install-s
 
 Each thread is a file in the script's `threads` folder. Its `scenes` list says what a scene does to it: `setup`, `opens`, `advances`, `closes`, `reopens` or `dormant`, with the name of the beat and a note. A thread's title, description and payoff are written in its file. Edits to these files show in the panel when you return to the window.
 
-The code is in `script-editor/`: Rust with Dioxus, except the typing area in `src/editor.js`. Run its tests there with `cargo test`.
+The code is in `script-editor/`: Rust with Dioxus, except the typing area in `src/editor.js`. Run its tests there with `cargo test --features screens`. Without `--features screens` it leaves out the tests in `tests/screens.rs`, which use the app as you would: they press its buttons by name, fill in its boxes and look at the saved files, at the size of a computer and of a phone. They run on a screen nobody sees, with a small made-up script, and need `Xvfb` (`xorg-x11-server-Xvfb`). They use the desktop app, so they don't cover Android itself, such as its on-screen keyboard.
 
 ### wReady Script on Android
 

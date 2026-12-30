@@ -1,0 +1,501 @@
+//! Uses wReady Script as someone would: presses its buttons by name, fills in its boxes, and
+//! then looks at the files. The window is the real one, on a screen nobody sees, with a small
+//! made-up script. Nothing outside a temporary folder is read or changed.
+//!
+//!     cargo test --features screens
+//!
+//! It needs `Xvfb` (the package xorg-x11-server-Xvfb).
+
+use std::fs::{self, File};
+use std::io::{BufRead, BufReader, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::mpsc::{Receiver, channel};
+use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
+
+use serde_json::{Value, json};
+
+/// Each window is a small web browser, so only a few are open at the same time.
+static OPEN: Mutex<usize> = Mutex::new(0);
+static CLOSED: Condvar = Condvar::new();
+const AT_ONCE: usize = 4;
+
+fn open() -> MutexGuard<'static, usize> {
+    OPEN.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+const COMPUTER: &str = "1500x1000";
+const PHONE: &str = "412x860";
+
+/// The app with a script of its own. Everything is gone when dropped.
+struct App {
+    folder: PathBuf,
+    screen: Child,
+    window: Child,
+    orders: Option<ChildStdin>,
+    answers: Receiver<String>,
+}
+
+impl App {
+    fn start(name: &str, size: &str) -> App {
+        let mut now = open();
+        while *now >= AT_ONCE {
+            now = CLOSED.wait(now).unwrap_or_else(PoisonError::into_inner);
+        }
+        *now += 1;
+        drop(now);
+
+        let folder =
+            std::env::temp_dir().join(format!("wready-screen-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&folder);
+        for inside in ["home", "run", "state"] {
+            fs::create_dir_all(folder.join(inside)).unwrap();
+        }
+        script(&folder);
+
+        let mut screen = Command::new("Xvfb")
+            .args(["-displayfd", "1", "-screen", "0", "1600x1100x24"])
+            .args(["-nolisten", "tcp"])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("Xvfb is needed for a screen nobody sees");
+        let mut number = String::new();
+        BufReader::new(screen.stdout.take().unwrap())
+            .read_line(&mut number)
+            .unwrap();
+        let mut window = Command::new(env!("CARGO_BIN_EXE_wready-script"))
+            .env_remove("WAYLAND_DISPLAY")
+            .env_remove("DBUS_SESSION_BUS_ADDRESS")
+            .env("DISPLAY", format!(":{}", number.trim()))
+            .env("GDK_BACKEND", "x11")
+            .env("NO_AT_BRIDGE", "1")
+            .env("WEBKIT_DISABLE_COMPOSITING_MODE", "1")
+            .env("HOME", folder.join("home"))
+            .env("XDG_RUNTIME_DIR", folder.join("run"))
+            .env("XDG_STATE_HOME", folder.join("state"))
+            .env("WREADY_DIR", folder.join("wReady"))
+            .env("WREADY_SCREEN", size)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(File::create(folder.join("messages")).unwrap())
+            .spawn()
+            .unwrap();
+        let (tell, answers) = channel();
+        let lines = BufReader::new(window.stdout.take().unwrap()).lines();
+        std::thread::spawn(move || {
+            for line in lines.map_while(Result::ok) {
+                if tell.send(line).is_err() {
+                    return;
+                }
+            }
+        });
+        let app = App {
+            folder,
+            screen,
+            orders: window.stdin.take(),
+            window,
+            answers,
+        };
+        app.sees("The shed is dark.");
+        app
+    }
+
+    /// Does one thing in the window, which waits up to six seconds until it can.
+    #[track_caller]
+    fn act(&self, step: &str, words: Value) -> Value {
+        let words = words.as_array().unwrap().iter().map(Value::to_string);
+        let call = format!("{step}({})", words.collect::<Vec<_>>().join(", "));
+        // Dioxus loses the answer if the browser throws `dioxus` away too soon, so it is kept
+        let script = format!(
+            "window.step = dioxus;\n{}\nreturn await {call};",
+            include_str!("page.js")
+        );
+        let mut orders = self.orders.as_ref().unwrap();
+        writeln!(orders, "{}", Value::String(script)).unwrap();
+        let answer = self.answers.recv_timeout(Duration::from_secs(30));
+        let answer: Value = match answer {
+            Ok(line) => serde_json::from_str(&line).unwrap(),
+            Err(_) => {
+                let messages = fs::read_to_string(self.folder.join("messages"));
+                panic!("{call}: the window doesn't answer. {messages:?}")
+            }
+        };
+        match answer.get("ok") {
+            Some(value) => value.clone(),
+            None => panic!("{call}: {}", answer["error"].as_str().unwrap_or_default()),
+        }
+    }
+
+    #[track_caller]
+    fn press(&self, button: &str) {
+        self.act("press", json!([button]));
+    }
+    /// Presses a button in one part of the window: a panel, or the scene with that title.
+    #[track_caller]
+    fn press_in(&self, part: &str, button: &str) {
+        self.act("press", json!([button, part]));
+    }
+    #[track_caller]
+    fn fill(&self, label: &str, text: &str) {
+        self.act("fill", json!([label, text]));
+    }
+    #[track_caller]
+    fn choose(&self, label: &str, choice: &str) {
+        self.act("choose", json!([label, choice]));
+    }
+    #[track_caller]
+    fn sees(&self, text: &str) {
+        self.act("sees", json!([text]));
+    }
+    #[track_caller]
+    fn gone(&self, text: &str) {
+        self.act("gone", json!([text]));
+    }
+    #[track_caller]
+    fn value(&self, label: &str) -> String {
+        let value = self.act("value", json!([label]));
+        value.as_str().unwrap_or_default().to_string()
+    }
+    #[track_caller]
+    fn key(&self, key: &str) {
+        self.act("key", json!([key]));
+    }
+    #[track_caller]
+    fn write(&self, scene: &str, text: &str) {
+        self.act("write", json!([scene]));
+        self.act("type", json!([text]));
+    }
+
+    fn path(&self, file: &str) -> PathBuf {
+        self.folder.join("wReady/src/content/scripts").join(file)
+    }
+    /// The text of a file of the script, or nothing when it isn't there.
+    fn file(&self, file: &str) -> String {
+        fs::read_to_string(self.path(file)).unwrap_or_default()
+    }
+    /// Waits until a file is as it should be. Saving takes a moment.
+    #[track_caller]
+    fn saved(&self, file: &str, right: impl Fn(&str) -> bool) {
+        let end = Instant::now() + Duration::from_secs(6);
+        while !right(&self.file(file)) {
+            assert!(Instant::now() < end, "{file} says:\n{}", self.file(file));
+            std::thread::sleep(Duration::from_millis(25));
+        }
+    }
+}
+
+impl Drop for App {
+    fn drop(&mut self) {
+        // The app closes itself when nobody can tell it anything any more
+        self.orders = None;
+        let end = Instant::now() + Duration::from_secs(3);
+        while matches!(self.window.try_wait(), Ok(None)) && Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        for program in [&mut self.window, &mut self.screen] {
+            let _ = program.kill();
+            let _ = program.wait();
+        }
+        let _ = fs::remove_dir_all(&self.folder);
+        *open() -= 1;
+        CLOSED.notify_one();
+    }
+}
+
+const JIMMY: &str = "cold-water/characters/jimmy.md";
+const SHED: &str = "cold-water/scenes/episode-1/s1-shed.mdx";
+
+/// A series of two episodes with a few people in it.
+fn script(folder: &Path) {
+    let scene = |title: &str, number: u32, episode: u32, text: &str| {
+        format!(
+            "---\ntitle: \"{title}\"\nsceneNumber: {number}\nepisode: \"cold-water/episode-{episode}\"\n---\n\n{text}\n"
+        )
+    };
+    let person = |name: &str, facts: &str, text: &str| {
+        let cue = name.to_uppercase();
+        format!("---\nname: \"{name}\"\ndialogue_name: \"{cue}\"\n{facts}---\n\n{text}\n")
+    };
+    let files = [
+        ("about.mdx", "---\ntitle: \"Cold Water\"\n---\n".to_string()),
+        (
+            "scenes/episode-1/s1-shed.mdx",
+            scene(
+                "Shed",
+                1,
+                1,
+                "s-INT. SHED - DAY\n\na-The shed is dark.\n\nc-JIMMY\nd-Where is the ladder?\n\nc-GARY\nd-Not here.",
+            ),
+        ),
+        (
+            "scenes/episode-1/s2-roof.mdx",
+            scene("Roof", 2, 1, "s-EXT. ROOF - DAY\n\na-Wind."),
+        ),
+        (
+            "scenes/episode-2/s3-yard.mdx",
+            scene("Yard", 3, 2, "s-EXT. YARD - NIGHT\n\na-A dog barks."),
+        ),
+        (
+            "characters/jimmy.md",
+            person("Jimmy", "age: 38\n", "## Notes\n\n- Always late."),
+        ),
+        ("characters/gary.md", person("Gary", "", "## Motivations\n\nMoney.")),
+        (
+            "characters/mia.md",
+            person("Mia", "age:\n  act_1: 25\n  act_2: 26\n", ""),
+        ),
+        ("locations/shed.md", "---\nname: \"Shed\"\n---\n\nSmells of tar.\n".into()),
+        (
+            "threads/the-ladder.md",
+            "---\ntitle: \"The ladder\"\nscenes:\n  - scene: \"cold-water/episode-1/s1-shed\"\n    effect: opens\n---\n".into(),
+        ),
+    ];
+    let root = folder.join("wReady/src/content/scripts/cold-water");
+    for (file, text) in files {
+        let file = root.join(file);
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(file, text).unwrap();
+    }
+}
+
+#[test]
+fn a_quote_goes_in_its_own_part_and_can_be_undone() {
+    let app = App::start("quote", COMPUTER);
+    let before = app.file(JIMMY);
+    app.press("Characters");
+    app.press_in("Characters and locations", "Jimmy");
+    app.press("Quote");
+    app.press("Add");
+    app.sees("Write what they say first.");
+    app.fill("Something Jimmy says", "I was never here.");
+    app.fill("When, or to whom (optional)", "to Bob, on the roof");
+    app.press("Add");
+    app.saved(JIMMY, |text| {
+        text.starts_with(before.trim_end()) && text.contains("## Quotes")
+    });
+    let after = app.file(JIMMY);
+    assert!(after.contains("I was never here."), "{after}");
+    assert!(after.contains("to Bob, on the roof"), "{after}");
+    app.press_in("Characters and locations", "Undo");
+    app.saved(JIMMY, |text| text == before);
+}
+
+#[test]
+fn an_age_must_be_a_number() {
+    let app = App::start("age", COMPUTER);
+    let before = app.file(JIMMY);
+    app.press("Characters");
+    app.press_in("Characters and locations", "Jimmy");
+    app.press("Age 38");
+    assert_eq!(app.value("Age"), "38");
+    app.fill("Age", "blue");
+    app.press("Save");
+    app.sees("whole number");
+    assert_eq!(app.file(JIMMY), before);
+    app.fill("Age", "39");
+    app.press("Save");
+    app.saved(JIMMY, |text| text == before.replace("38", "39"));
+    app.sees("Age 39");
+
+    // Someone who grows older during the script
+    app.press("‹ Characters");
+    app.press_in("Characters and locations", "Mia");
+    app.press("Detail");
+    app.choose("Detail", "Age");
+    app.fill("Age in Act 2", "27");
+    app.press("Save");
+    app.saved("cold-water/characters/mia.md", |text| {
+        text.contains("act_1: 25") && text.contains("act_2: 27")
+    });
+}
+
+#[test]
+fn a_relationship_waits_until_it_is_added() {
+    let app = App::start("relationship", COMPUTER);
+    let before = app.file(JIMMY);
+    app.press("Characters");
+    app.press_in("Characters and locations", "Jimmy");
+    app.press("Relationship");
+    app.press("Add");
+    app.sees("Choose the other character first.");
+    app.choose("Jimmy and", "Gary");
+    app.fill("What Gary is to Jimmy", "his boss");
+    app.fill("More about it (optional)", "Pays late.");
+    // Closed by accident: what was typed is still there
+    app.press_in("Characters and locations", "Close");
+    assert_eq!(app.file(JIMMY), before);
+    app.press("Characters");
+    app.press_in("Characters and locations", "Jimmy");
+    app.press("Relationship");
+    app.choose("Jimmy and", "Gary");
+    assert_eq!(app.value("What Gary is to Jimmy"), "his boss");
+    assert_eq!(app.value("More about it (optional)"), "Pays late.");
+    app.press("Add");
+    app.saved(JIMMY, |text| {
+        text.starts_with(before.trim_end())
+            && text.contains("## Relationships")
+            && text.contains("his boss")
+            && text.contains("Pays late.")
+    });
+}
+
+#[test]
+fn a_note_can_go_under_a_part_that_is_there() {
+    let app = App::start("note", COMPUTER);
+    let gary = "cold-water/characters/gary.md";
+    let before = app.file(gary);
+    // The name beside the page opens the profile too
+    app.write("Shed", "");
+    app.press_in("About this place in the script", "GARY");
+    app.press("Note");
+    app.fill("Note", "And to be liked.");
+    app.choose("Goes under", "Motivations");
+    app.press("Add");
+    app.saved(gary, |text| {
+        text.contains("Money.") && text.contains("And to be liked.")
+    });
+    assert!(app.file(gary).starts_with(before.trim_end()));
+    assert!(!app.file(gary).contains("## Notes"));
+}
+
+#[test]
+fn a_new_profile_can_be_undone_and_is_kept() {
+    let app = App::start("profile", COMPUTER);
+    app.press("Characters");
+    app.press("New character");
+    app.press("Make it");
+    app.sees("A name is needed.");
+    app.fill("Name", "Aunt Lou");
+    app.press("Make it");
+    let lou = "cold-water/characters/aunt-lou.md";
+    app.saved(lou, |text| text.contains("Aunt Lou"));
+    app.press_in("Characters and locations", "Undo");
+    app.saved(lou, str::is_empty);
+    let kept = app
+        .folder
+        .join("wReady/.backups/deleted/cold-water/characters/aunt-lou.md");
+    assert!(kept.exists());
+}
+
+#[test]
+fn a_location_takes_any_fact() {
+    let app = App::start("location", COMPUTER);
+    let shed = "cold-water/locations/shed.md";
+    app.press("Characters");
+    app.press("Locations");
+    app.press_in("Characters and locations", "Shed");
+    app.press("Detail");
+    app.choose("Detail", "Something else…");
+    app.fill("What it is", "Owner");
+    app.fill("What it says", "Gary's uncle");
+    app.press("Save");
+    app.saved(shed, |text| {
+        text.contains("Smells of tar.") && text.contains("Owner") && text.contains("Gary's uncle")
+    });
+}
+
+#[test]
+fn a_thread_is_marked_beside_the_page() {
+    let app = App::start("thread", COMPUTER);
+    let ladder = "cold-water/threads/the-ladder.md";
+    let before = app.file(ladder);
+    app.press_in("Scenes", "2 Roof");
+    app.press("Add a thread");
+    app.choose("Thread", "The ladder");
+    app.choose("In this scene it", "closes");
+    app.fill("Note (optional)", "It was on the roof.");
+    app.press_in("About this place in the script", "Add");
+    app.saved(ladder, |text| {
+        text.contains("cold-water/episode-1/s2-roof")
+            && text.contains("effect: closes")
+            && text.contains("It was on the roof.")
+    });
+    assert!(app.file(ladder).contains("cold-water/episode-1/s1-shed"));
+    assert_ne!(app.file(ladder), before);
+}
+
+#[test]
+fn typing_is_saved_as_a_script() {
+    let app = App::start("typing", COMPUTER);
+    let before = app.file(SHED);
+    app.write("Shed", " Go away.");
+    app.key("Enter");
+    app.act("type", json!(["He leaves."]));
+    app.press("Action");
+    app.saved(SHED, |text| {
+        text.starts_with(before.trim_end())
+            && text.contains("Not here. Go away.")
+            && text.trim_end().ends_with("\n\na-He leaves.")
+    });
+    app.sees("Saved");
+}
+
+#[test]
+fn a_scene_is_added_renamed_deleted_and_put_back() {
+    let app = App::start("scenes", COMPUTER);
+    app.press_in("Shed", "Add scene after");
+    app.fill("Title", "Van");
+    app.fill("Heading", "INT. VAN - DAY");
+    app.press("Add scene");
+    let van = "cold-water/scenes/episode-1/s2-van.mdx";
+    app.saved(van, |text| text.contains("INT. VAN - DAY"));
+    let roof = "cold-water/scenes/episode-1/s2-roof.mdx";
+    app.saved(roof, |text| text.contains("sceneNumber: 3\n"));
+    app.press_in("Van", "Delete");
+    app.sees("“Van” is deleted.");
+    app.saved(van, str::is_empty);
+    app.saved(roof, |text| text.contains("sceneNumber: 2\n"));
+    app.press("Undo");
+    app.saved(van, |text| text.contains("INT. VAN - DAY"));
+    app.saved(roof, |text| text.contains("sceneNumber: 3\n"));
+    app.press_in("Van", "Rename");
+    app.fill("Title", "Truck");
+    app.press_in("Van", "Rename");
+    app.saved(van, |text| text.contains("title: \"Truck\""));
+    app.sees("2. Truck");
+}
+
+#[test]
+fn another_script_can_be_started_and_left() {
+    let app = App::start("scripts", COMPUTER);
+    app.press("Cold Water ▾");
+    app.press("New script");
+    app.fill("Title", "Dry Land");
+    app.choose("It is", "One film");
+    app.press("Start it");
+    app.gone("The shed is dark.");
+    app.sees("Dry Land");
+    app.saved("dry-land/about.mdx", |text| text.contains("Dry Land"));
+    app.press("Dry Land ▾");
+    app.press("Cold Water");
+    app.sees("The shed is dark.");
+}
+
+#[test]
+fn everything_can_be_reached_on_a_phone() {
+    let app = App::start("phone", PHONE);
+    let before = app.file(JIMMY);
+    app.press("Threads");
+    app.press_in("About this place in the script", "JIMMY");
+    for (button, last) in [("Quote", "Add"), ("Detail", "Save"), ("Note", "Add")] {
+        app.press(button);
+        app.press(last);
+    }
+    app.fill("Note", "Afraid of dogs.");
+    app.press("Add");
+    app.saved(JIMMY, |text| text.contains("Afraid of dogs."));
+    app.press_in("Characters and locations", "Undo");
+    app.saved(JIMMY, |text| text == before);
+    app.press_in("Characters and locations", "Close");
+
+    app.press("Threads");
+    app.press("Add a thread");
+    app.choose("Thread", "A new thread…");
+    app.fill("Name of the new thread", "The dog");
+    app.press_in("About this place in the script", "Add");
+    app.saved("cold-water/threads/the-dog.md", |text| {
+        text.contains("The dog")
+    });
+}

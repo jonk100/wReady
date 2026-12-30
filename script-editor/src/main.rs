@@ -6,6 +6,8 @@ use base64::engine::general_purpose::STANDARD;
 use dioxus::desktop::Config;
 
 mod blocks;
+#[cfg(all(feature = "screens", not(target_os = "android")))]
+mod driver;
 mod files;
 mod insight;
 mod pages;

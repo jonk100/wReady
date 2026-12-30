@@ -34,6 +34,8 @@ fn by_episode(rows: &[Row]) -> Vec<(String, Vec<Row>)> {
 
 #[component]
 pub fn Root() -> Element {
+    #[cfg(all(feature = "screens", not(target_os = "android")))]
+    use_future(crate::driver::obey);
     let mut opened = use_signal(|| App::open().map_err(|error| format!("{error:#}")));
     match opened.read().clone() {
         Ok(app) => rsx! { Editor { app: Same(app) } },
