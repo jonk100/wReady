@@ -693,7 +693,7 @@ fn Part(profile: Profile, section: Section, open: bool, editing: bool) -> Elemen
 }
 
 #[component]
-fn Shown(piece: Piece) -> Element {
+pub fn Shown(piece: Piece) -> Element {
     let text = |words: Vec<Words>| {
         rsx! {
             for words in words {

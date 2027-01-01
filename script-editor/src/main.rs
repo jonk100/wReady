@@ -16,6 +16,7 @@ mod shelf;
 mod state;
 mod threads;
 mod view;
+mod voice;
 #[cfg_attr(target_os = "android", path = "phone.rs")]
 mod window;
 

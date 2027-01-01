@@ -7,7 +7,8 @@ use crate::files::{Episode, EpisodePlace, UNPLACED};
 use crate::insight::{Effect, Moment, Place, Speaker, ThreadHere};
 use crate::profiles::Sort;
 use crate::shelf::{Kept, Shelf};
-use crate::state::{App, Drawer, Form, Health, Mark, Marking, Moving, Row, Topic, in_view};
+use crate::state::{App, Drawer, Form, Health, Mark, Marking, Moving, Row, Tab, Topic, in_view};
+use crate::voice::{Voices, Whose};
 
 const KINDS: [(Kind, &str, &str); 6] = [
     (Kind::Scene, "scene", "Scene"),
@@ -20,7 +21,7 @@ const KINDS: [(Kind, &str, &str); 6] = [
 
 /// The outline of the script. Typing doesn't change it, so it doesn't redraw the script.
 #[derive(Clone, Copy)]
-struct Outline(Memo<Vec<Row>>);
+pub struct Outline(pub Memo<Vec<Row>>);
 
 impl Row {
     /// Its number and title. A scene without a place has only its title.
@@ -360,7 +361,7 @@ fn Bar() -> Element {
             button { r#type: "button", class: "bar-people", aria_expanded: people, onclick: move |_| app.list(Topic::Profiles(Sort::Character)), "Characters" }
             button { r#type: "button", class: "bar-people", title: "Write anything down and give it a place later", aria_expanded: ideas, onclick: move |_| app.list(Topic::Ideas), "Ideas" }
             span { class: "bar-status", role: "status", "data-state": state, "{status}" }
-            button { r#type: "button", class: "on-phone", onclick: move |_| drawer.set(Some(Drawer::Beside)), "Threads" }
+            button { r#type: "button", class: "on-phone", onclick: move |_| drawer.set(Some(Drawer::Beside)), "Panel" }
         }
     }
 }
@@ -902,9 +903,50 @@ fn Conflict(id: String) -> Element {
 
 /* ── Beside the page ── */
 
-/// What there is to know about the place of the cursor.
+const TABS: [(Tab, &str, &str); 3] = [
+    (
+        Tab::Scene,
+        "Scene",
+        "Who speaks in the scene, and its threads",
+    ),
+    (
+        Tab::Quotes,
+        "Quotes",
+        "What is written down about how someone talks",
+    ),
+    (Tab::Lines, "Lines", "Everything someone says in the script"),
+];
+
+/// The panel beside the page. On a phone it opens over the script.
 #[component]
 fn Beside() -> Element {
+    let app = use_context::<App>();
+    let now = *app.tab.read();
+    rsx! {
+        aside { class: "beside", "data-open": app.drawer.read().as_ref() == Some(&Drawer::Beside), aria_label: "Beside the script",
+            div { class: "beside-top",
+                div { role: "group", aria_label: "What the panel shows",
+                    for (value , name , title) in TABS {
+                        button { r#type: "button", title, aria_pressed: now == value, onclick: move |_| app.show_tab(value), "{name}" }
+                    }
+                    button { r#type: "button", class: "on-phone", onclick: move |_| app.close_drawer(), "Close" }
+                }
+                if now != Tab::Scene {
+                    Whose {}
+                }
+            }
+            if now == Tab::Scene {
+                ThisScene {}
+            } else {
+                Voices { tab: now }
+            }
+        }
+    }
+}
+
+/// What there is to know about the place of the cursor.
+#[component]
+fn ThisScene() -> Element {
     let app = use_context::<App>();
     let insight = use_memo(move || app.insight());
     let insight = insight.read();
@@ -932,10 +974,7 @@ fn Beside() -> Element {
         .map(|thread| thread.id.clone())
         .collect();
     rsx! {
-        aside { class: "beside", "data-open": app.drawer.read().as_ref() == Some(&Drawer::Beside), aria_label: "About this place in the script",
-            div { class: "on-phone drawer-top",
-                button { r#type: "button", onclick: move |_| app.close_drawer(), "Close" }
-            }
+        div { class: "beside-scene",
             if let Some(speaker) = insight.speaker.clone() {
                 About { speaker }
             }

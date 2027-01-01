@@ -536,7 +536,9 @@ document.addEventListener("selectionchange", report);
 
 const kindButton = (event) => event.target.closest?.("[data-kind], [data-travel]");
 document.addEventListener("mousedown", (event) => {
-  if (kindButton(event) || (event.target.closest?.(".beside") && !event.target.closest("form"))) event.preventDefault(); // keeps the cursor in the script
+  // Keeps the cursor in the script, except for boxes, lists and quotes to copy
+  const inPanel = event.target.closest?.(".beside") && !event.target.closest("form, label, .quotes");
+  if (kindButton(event) || inPanel) event.preventDefault();
 });
 document.addEventListener("click", (event) => {
   const button = kindButton(event);
@@ -631,13 +633,14 @@ while (true) {
     if (scene && usable(scene) && fits(last.start) && fits(last.end)) select(scene, last.start, last.end);
   }
   if (message.go) {
-    const { id, end, spot } = message.go;
+    const { id, end, spot, line } = message.go;
     await areaOf(id);
     // Wait for the window to show the right episode
     await new Promise((done) => setTimeout(done, 30));
     const scene = scenes.get(id);
     if (!scene || !usable(scene)) continue;
-    const place = spot && find(scene, spot);
+    const start = line < scene.lines.length ? { line, offset: 0 } : null;
+    const place = spot ? find(scene, spot) : start && { start };
     if (place) {
       if (narrow.matches) {
         document.activeElement?.blur();

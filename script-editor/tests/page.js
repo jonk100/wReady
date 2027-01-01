@@ -86,6 +86,8 @@ const fill = (label, text) =>
 const choose = (label, choice) =>
   patiently(async () => {
     const el = reach(box(label));
+    const free = el.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true }));
+    if (!free) throw new Error(`“${label}” doesn't open`);
     const all = [...el.options];
     el.value = only(all.filter((o) => tidy(o.text) === choice), `the choice “${choice}”`, all.map((o) => tidy(o.text))).value;
     for (const type of ["input", "change"]) el.dispatchEvent(new Event(type, { bubbles: true }));
@@ -169,4 +171,12 @@ const after = (words) =>
     const { anchorNode, anchorOffset, isCollapsed } = getSelection();
     const now = anchorNode?.textContent.slice(0, anchorOffset);
     if (!isCollapsed || now !== words) throw new Error(`The cursor is after “${now}”`);
+  });
+/** The panel marks these words as the ones at the cursor, and they are in sight. */
+const near = (words) =>
+  patiently(() => {
+    const speech = only([...document.querySelectorAll(".speech[data-near]")], "a speech at the cursor", []);
+    if (tidy(speech.innerText) !== words) throw new Error(`The cursor is at “${tidy(speech.innerText)}”`);
+    const box = speech.getBoundingClientRect();
+    if (!speech.contains(document.elementFromPoint(box.left + 20, box.top + box.height / 2))) throw new Error(`“${words}” is out of sight`);
   });

@@ -34,11 +34,15 @@ Open **wReady Script** from the app menu. It opens where you left off, as one co
 - **Ctrl+Z** and **Ctrl+Shift+Z** undo and redo.
 - **Rename**, **Move**, **Add scene after** and **Delete** are above each scene. The later scenes are renumbered. A move or a delete can be undone with the button in the message; a deleted scene's file is kept in `.backups/deleted/`.
 - The file names of scenes and episodes never change, because other files point to them, so the file `episode-3.mdx` can be episode 4. The order is in each scene's `sceneNumber` and each episode's `episodeNumber`; `episode` says which episode a scene is in. A scene without a place has `unplaced` in the place of `sceneNumber`: its order in its episode or among the unplaced scenes. An episode without a place has no `episodeNumber`.
-- The panel to the right of the page follows the cursor. It shows:
+- The panel to the right of the page follows the cursor and has three tabs. **Scene** shows:
   - the character you are writing dialogue for: their lines in this scene, in each episode and in the series, the scenes before and after this one where they speak, and who they share the most scenes with. Each time a character speaks counts as one line. `(V.O.)` and `(CONT'D)` don't matter, and the names come from `dialogue_name` and `name` in the script's `characters` folder;
   - everyone else's lines in the scene;
   - the threads the scene touches, and the character's other open threads, with the scenes before and after this one that touch each of them. Click a thread to read its notes, or a scene number to go there.
   - what the scene does to a thread can be set here: **Add a thread** (an existing one or a new one), **add to this scene** on an open thread, and **Change** inside a thread, which also has **Remove**. Escape closes the form and puts the cursor back in the script. A removal can be undone with the button in the message.
+
+  The other two are about whoever is speaking at the cursor, or someone picked under **Whose**, who stays there until you pick someone else or **Whoever is speaking**:
+  - **Quotes** shows what their profile says about how they talk: the quotes, and then any part with "voice", "dialogue" or "speech" in its title. They can be selected and copied. **Add a quote** opens the form in their profile.
+  - **Lines** shows everything they say, in the order of the script, with what they say together with others. Scenes without a place are at the end. Click a line to go to it in the script. The one at the cursor is marked.
 
   The panel needs a window at least 1350 pixels wide.
 - **Characters**, in the bar, opens the profiles of the script's characters and locations next to the page. Whoever speaks in the scene is at the top of the list, and a name in the panel opens that profile too. Someone who speaks but has no profile gets one with a click. In a profile:
@@ -70,7 +74,7 @@ The code is in `script-editor/`: Rust with Dioxus, except the typing area in `sr
 
 The same app, laid out for a phone. It works on its own copy of the script, in the `wReady` folder of the phone's storage, so it needs no connection.
 
-- Tap the scene's name at the top for the list of scenes, the episodes, the script's title (which opens the list of scripts), **Save a PDF of what's in view** (in Downloads) and **Copies for a table read**. Tap **Threads** for what the desktop app has in its panel, **Characters** for the profiles of characters and locations, and **Ideas** to write something down. For a note, press and hold the scene's title, or select words and tap **Note**. The back button closes what is open.
+- Tap the scene's name at the top for the list of scenes, the episodes, the script's title (which opens the list of scripts), **Save a PDF of what's in view** (in Downloads) and **Copies for a table read**. Tap **Panel** for what the desktop app has beside the page, **Characters** for the profiles of characters and locations, and **Ideas** to write something down. For a note, press and hold the scene's title, or select words and tap **Note**. The back button closes what is open.
 - While you type, the kinds of line, **Undo** and **Redo** are in a row above the keyboard.
 - It saves as you type and when you leave the app, half-filled forms included, and shows changes from elsewhere when you come back.
 - When a scene was changed on two devices before they could sync, Syncthing keeps both versions. The scene list says "two versions" and a banner above the scene lets you choose. The other one is kept in `.backups/versions/<date>/`. The desktop app does the same.

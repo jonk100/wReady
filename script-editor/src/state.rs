@@ -18,7 +18,7 @@ use crate::files::{
     Episode, EpisodePlace, Library, NEW_SCENE, Named, Order, Saved, SceneFile, Target, UNPLACED,
     Written,
 };
-use crate::insight::{self, Idea, Insight, Moment, Notes, Parts, SceneLines, Spot};
+use crate::insight::{self, Idea, Insight, Moment, Notes, Parts, SceneLines, Spot, Voice};
 use crate::pages::{self, Part};
 use crate::profiles::{self, Change as Addition, Profile, Sort};
 use crate::threads::Change;
@@ -88,6 +88,15 @@ pub struct Scene {
 }
 
 impl Scene {
+    fn as_lines(&self) -> SceneLines<'_> {
+        SceneLines {
+            id: &self.file.id,
+            number: self.file.number,
+            episode: &self.file.episode,
+            blocks: &self.blocks,
+        }
+    }
+
     fn new(file: SceneFile) -> Scene {
         let mut scene = Scene {
             file: SceneFile {
@@ -413,6 +422,17 @@ pub enum Drawer {
     Beside,
 }
 
+/// What the panel beside the page shows.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Tab {
+    /// Who speaks in the scene, and its threads.
+    Scene,
+    /// What is written down about how someone talks.
+    Quotes,
+    /// Everything someone says in the script.
+    Lines,
+}
+
 /// A small form in the script.
 #[derive(Clone, PartialEq)]
 pub enum Form {
@@ -459,6 +479,9 @@ pub struct App {
     pub moving: Signal<Option<Moving>>,
     pub marking: Signal<Option<Marking>>,
     pub drawer: Signal<Option<Drawer>>,
+    pub tab: Signal<Tab>,
+    /// Who the quotes and the lines are of, or nothing for whoever is speaking at the cursor.
+    pub whose: Signal<Option<String>>,
     pub shelf: Signal<Option<Shelf>>,
     /// Words typed in forms that aren't added yet.
     drafts: CopyValue<BTreeMap<String, String>>,
@@ -594,6 +617,10 @@ impl Opened {
     }
 }
 
+fn lines_of(scenes: &[Scene]) -> Vec<SceneLines<'_>> {
+    scenes.iter().map(Scene::as_lines).collect()
+}
+
 impl App {
     /// Opens the script that was open last, or else the first one, in `$WREADY_DIR` or
     /// `~/Projects/wReady`.
@@ -630,6 +657,8 @@ impl App {
             moving: Signal::new(None),
             marking: Signal::new(marking),
             drawer: Signal::new(drawer),
+            tab: Signal::new(Tab::Scene),
+            whose: Signal::new(None),
             shelf: Signal::new(shelf),
             drafts: CopyValue::new(drafts.texts),
             drafts_waiting: CopyValue::new(false),
@@ -709,18 +738,27 @@ impl App {
                 || has_place(&episodes, &scene.file.episode)
                 || (own != UNPLACED && scene.file.episode == own)
         };
-        let scenes: Vec<SceneLines> = scenes
-            .iter()
-            .filter(counts)
-            .map(|scene| SceneLines {
-                id: &scene.file.id,
-                number: scene.file.number,
-                episode: &scene.file.episode,
-                blocks: &scene.blocks,
-            })
-            .collect();
+        let scenes: Vec<SceneLines> = scenes.iter().filter(counts).map(Scene::as_lines).collect();
         let placed = |episode: &str| has_place(&episodes, episode);
         insight::look(&scenes, &self.notes.read(), &at.id, at.line, placed)
+    }
+
+    /// Everything someone says, also in scenes without a place.
+    pub fn voice(self, name: &str) -> Voice {
+        let (scenes, at) = (self.scenes.read(), self.at.read());
+        let (id, line) = at.as_ref().map_or(("", 0), |at| (at.id.as_str(), at.line));
+        insight::voice(
+            &lines_of(&scenes),
+            &self.notes.read().people,
+            name,
+            id,
+            line,
+        )
+    }
+
+    /// Everyone who speaks or has a profile.
+    pub fn everyone(self) -> Vec<String> {
+        insight::everyone(&lines_of(&self.scenes.read()), &self.notes.read().people)
     }
 
     /// The scenes in view, ready to print.
@@ -926,6 +964,7 @@ impl App {
             mut moving,
             mut marking,
             mut shelf,
+            mut whose,
             ..
         } = self;
         own.set(project);
@@ -941,6 +980,7 @@ impl App {
         moving.set(None);
         marking.set(None);
         shelf.set(None);
+        whose.set(None);
         self.remember_place();
         document::eval("scrollTo(0, 0)");
         self.load_all();
@@ -1078,6 +1118,31 @@ impl App {
         self.bring_in_view(id);
         self.close_drawer();
         self.tell(json!({ "go": { "id": id, "spot": spot } }));
+    }
+
+    pub fn show_tab(self, value: Tab) {
+        let mut tab = self.tab;
+        tab.set(value);
+        self.panel_top();
+    }
+
+    /// Chooses who the quotes and the lines are of, and goes on writing.
+    pub fn choose_whose(self, name: Option<String>) {
+        let mut whose = self.whose;
+        whose.set(name);
+        self.tell(json!({ "resume": true }));
+    }
+
+    /// Scrolls the panel up, for other text in it.
+    pub fn panel_top(self) {
+        document::eval("document.querySelector('.beside')?.scrollTo(0, 0)");
+    }
+
+    /// Goes to a line of a scene.
+    pub fn visit_line(self, id: &str, line: usize) {
+        self.bring_in_view(id);
+        self.close_drawer();
+        self.tell(json!({ "go": { "id": id, "line": line } }));
     }
 
     fn bring_in_view(self, id: &str) {

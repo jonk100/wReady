@@ -253,6 +253,22 @@ impl Profile {
             .unwrap_or_default()
     }
 
+    /// The parts with things they say, and then the parts about how they talk.
+    pub fn voice(&self) -> Vec<&Section> {
+        let quotes = |s: &&Section| is(&s.title, &QUOTES);
+        let manner = |s: &&Section| {
+            let title = s.title.to_lowercase();
+            !quotes(s)
+                && ["voice", "dialogue", "speech"]
+                    .iter()
+                    .any(|w| title.contains(w))
+        };
+        let all = self.sections.iter().filter(quotes);
+        let all = all.chain(self.sections.iter().filter(manner));
+        all.filter(|section| !section.text.trim().is_empty())
+            .collect()
+    }
+
     /// What this character is to another one, if the file says so.
     pub fn relation(&self, name: &str) -> Option<String> {
         let own = self

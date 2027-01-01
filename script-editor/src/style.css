@@ -196,15 +196,22 @@ button { padding: 0.25rem 0.5rem; border: 0; border-radius: 3px; background: non
     box-sizing: border-box;
     max-width: 24rem;
     overflow-y: auto;
-    padding: 1.5rem 1rem 2rem 1.5rem;
+    padding: 0 1rem 2rem 1.5rem;
     color: var(--text-soft);
     font-size: 0.875rem;
     line-height: 1.4;
   }
 }
 .beside h2 { margin: 1.75rem 0 0.375rem; color: var(--text); font-size: 0.875rem; }
-.beside .drawer-top + h2 { margin-top: 0; }
-.beside .beside-name { color: var(--text-bright); font-size: 1.125rem; }
+/* The tabs stay in sight above a long list */
+.beside-top { position: sticky; top: 0; z-index: 1; padding: 0.75rem 0 0.5rem; background: var(--bg); }
+.beside-top > div { display: flex; gap: 0.25rem; margin-left: -0.625rem; }
+.beside .beside-top button { padding: 0.25rem 0.625rem; text-decoration: none; }
+.beside .beside-top button:hover { background: var(--bg-hover); }
+.beside .beside-top button[aria-pressed="true"] { background: var(--accent); color: #1b1604; }
+.beside-whose { display: flex; align-items: center; gap: 0.5rem; margin-top: 0.5rem; }
+.beside-whose select { flex: 1; min-width: 0; padding: 0.375rem; border: 1px solid #77745f; border-radius: 3px; color: var(--text); font: inherit; }
+.beside .beside-name { margin-top: 0.5rem; color: var(--text-bright); font-size: 1.125rem; }
 .beside p { margin: 0.375rem 0 0; }
 .beside dl { display: grid; grid-template-columns: 1fr auto; gap: 0.125rem 1rem; margin: 0; }
 .beside dd { margin: 0; color: var(--text); text-align: right; font-variant-numeric: tabular-nums; }
@@ -222,11 +229,17 @@ button { padding: 0.25rem 0.5rem; border: 0; border-radius: 3px; background: non
 .thread p { padding-left: 1rem; white-space: pre-line; }
 .beside .thread-way { margin-top: 0; padding-left: 1rem; }
 .beside .mark { margin-top: 0.75rem; }
+.beside .shelf-point { position: relative; padding-left: 1rem; }
+.beside h3 { margin: 0.75rem 0 0; color: var(--text); font-size: inherit; }
+.beside .speech { display: block; box-sizing: border-box; width: 100%; padding: 0.375rem 0.625rem; border-left: 2px solid transparent; color: var(--text); text-align: left; text-decoration: none; overflow-wrap: break-word; }
+.beside .speech:hover { background: var(--bg-hover); }
+.beside .speech[aria-current] { border-color: var(--accent); background: var(--bg-hover); }
+.speech em { color: var(--text-soft); }
 .mark-form { display: grid; gap: 0.625rem; margin-top: 0.75rem; padding: 0.75rem; border-radius: 4px; background: var(--bg-hover); }
 .mark-form strong { color: var(--text-bright); }
 .mark-form :is(input, select, textarea) { display: block; box-sizing: border-box; width: 100%; margin-top: 0.125rem; padding: 0.375rem; border: 1px solid #77745f; border-radius: 3px; background: var(--bg); color: var(--text); font: inherit; resize: vertical; }
 .mark-form ::placeholder { color: #a3a08f; opacity: 1; }
-.mark-form select { appearance: none; padding-right: 1.5rem; background: var(--bg) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6'%3E%3Cpath d='M1 1l4 4 4-4' fill='none' stroke='%23c9c6b4' stroke-width='1.5'/%3E%3C/svg%3E") no-repeat right 0.5rem center; }
+:is(.mark-form, .beside-whose) select { appearance: none; padding-right: 1.5rem; background: var(--bg) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6'%3E%3Cpath d='M1 1l4 4 4-4' fill='none' stroke='%23c9c6b4' stroke-width='1.5'/%3E%3C/svg%3E") no-repeat right 0.5rem center; }
 .mark-form div { display: flex; gap: 0.5rem; }
 .mark-form .kept-box { display: block; }
 .mark-form .changed { overflow-y: auto; max-height: 12rem; padding-left: 0.625rem; border-left: 2px solid var(--line); white-space: pre-wrap; }
@@ -389,6 +402,12 @@ button { padding: 0.25rem 0.5rem; border: 0; border-radius: 3px; background: non
   .drawer-top .bar-title { min-width: 0; margin: 0; padding-left: 0.25rem; font-size: 1rem; text-align: left; }
   .scenes .scenes-episode { margin: 1rem 0.75rem 0 0; }
   body:has(.scripts, .shelf, .scenes[data-open="true"], .beside[data-open="true"]) { overflow: hidden; }
+  .beside-top { padding: 0.25rem 0 0.5rem; background: var(--bg-bar); }
+  .beside-top > div { align-items: center; margin: 0 -0.5rem; }
+  .beside .beside-top button { min-height: 2.75rem; padding: 0 0.75rem; }
+  .beside-top .on-phone { margin-left: auto; }
+  .beside-whose select { min-height: 2.75rem; }
+  .beside .speech { min-height: 2.75rem; }
   .drawer-top { position: sticky; top: 0; z-index: 1; display: flex; align-items: center; justify-content: space-between; min-height: 3.25rem; background: var(--bg-bar); }
   .drawer-top button { margin-left: auto; text-decoration: none; }
   .scenes h2, .beside h2 { font-size: 1rem; }

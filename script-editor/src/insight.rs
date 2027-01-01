@@ -373,6 +373,100 @@ fn ranked(mut counts: Vec<(String, usize)>) -> Vec<(String, usize)> {
     counts
 }
 
+/// One time that someone speaks.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Speech {
+    /// The line with what they say first. Their name is right above it.
+    pub line: usize,
+    /// What they say, and what stands in brackets between it.
+    pub words: Vec<(Kind, String)>,
+    /// Whether the cursor is in it.
+    pub here: bool,
+}
+
+/// Everything someone says, in the order of the script.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Voice {
+    /// Who it is, each with their file if there is one. `BOB AND JIMMY` are two.
+    pub people: Vec<(String, Option<String>)>,
+    /// The scenes they speak in.
+    pub scenes: Vec<(String, Vec<Speech>)>,
+    /// The scene and the line of the speech at the cursor, or else the last one before it.
+    pub near: Option<(String, usize)>,
+}
+
+/// The speeches of a scene, each with the line of the name above it. A name without words
+/// under it, such as one that is still being typed, has none.
+fn speeches(blocks: &[Block]) -> impl Iterator<Item = (usize, Vec<(Kind, String)>)> {
+    let cues = blocks.iter().enumerate();
+    cues.filter(|(_, block)| block.kind == Kind::Character)
+        .filter_map(|(at, _)| {
+            let under = blocks[at + 1..].iter();
+            let under = under
+                .take_while(|block| matches!(block.kind, Kind::Dialogue | Kind::Parenthetical));
+            let words: Vec<_> = under
+                .map(|block| (block.kind, block.text.trim().to_string()))
+                .collect();
+            let says = |(kind, text): &(Kind, String)| *kind == Kind::Dialogue && !text.is_empty();
+            words.iter().any(says).then_some((at, words))
+        })
+}
+
+/// Who says what in all of these scenes.
+fn parts_of(scenes: &[SceneLines], people: &[Person]) -> Parts {
+    let cues = scenes
+        .iter()
+        .flat_map(|scene| speeches(scene.blocks).map(|(cue, _)| scene.blocks[cue].text.as_str()));
+    Parts::of(people, cues)
+}
+
+/// The names of everyone who speaks or has a character file.
+pub fn everyone(scenes: &[SceneLines], people: &[Person]) -> Vec<String> {
+    let parts = parts_of(scenes, people);
+    let speaking = parts.lines.into_iter().map(|(name, _)| name);
+    let all: BTreeSet<String> = speaking.chain(people.iter().map(Person::label)).collect();
+    all.into_iter().collect()
+}
+
+/// Looks up everything someone says. The cursor is on a line of the scene `id`.
+pub fn voice(scenes: &[SceneLines], people: &[Person], name: &str, id: &str, line: usize) -> Voice {
+    let parts = parts_of(scenes, people);
+    let several = parts.readers.get(name).filter(|all| all.len() > 1);
+    let who = several.cloned().unwrap_or_else(|| vec![name.to_string()]);
+    let here = scenes.iter().position(|scene| scene.id == id);
+    let mut near = None;
+    let mut found = Vec::new();
+    for (index, scene) in scenes.iter().enumerate() {
+        let mut own = Vec::new();
+        for (cue, words) in speeches(scene.blocks) {
+            let readers = parts.readers.get(&spoken_name(&scene.blocks[cue].text));
+            if !readers.is_some_and(|all| who.iter().all(|one| all.contains(one))) {
+                continue;
+            }
+            if near.is_none() || here.is_some_and(|here| (index, cue) <= (here, line)) {
+                near = Some((scene.id.to_string(), cue + 1));
+            }
+            own.push(Speech {
+                line: cue + 1,
+                here: here == Some(index) && (cue..=cue + words.len()).contains(&line),
+                words: words.into_iter().filter(|(_, t)| !t.is_empty()).collect(),
+            });
+        }
+        if !own.is_empty() {
+            found.push((scene.id.to_string(), own));
+        }
+    }
+    let file = |name: &String| {
+        let person = people.iter().find(|person| person.label() == *name);
+        person.map(|person| person.id.clone())
+    };
+    Voice {
+        people: who.iter().map(|name| (name.clone(), file(name))).collect(),
+        scenes: found,
+        near,
+    }
+}
+
 /// Looks up everything about the line of a scene the cursor is on.
 /// `placed` says which episodes count as part of the script.
 pub fn look(
@@ -784,5 +878,60 @@ mod tests {
         let jimmy = ["JIMMY".to_string()];
         let read: Vec<bool> = cues.iter().map(|c| parts.is_read_by(c, &jimmy)).collect();
         assert_eq!(read, [false, true, true, false, false, false]);
+    }
+
+    #[test]
+    fn everything_someone_says_is_in_the_order_of_the_script() {
+        let people =
+            [serde_saphyr::from_str::<Person>("{name: Bob Hill, dialogue_name: BOB}").unwrap()];
+        let texts = [
+            "c-BOB\nd-One.\n\na-He waits.\n\nc-BOB (V.O.)\np-(low)\nd-Two.\nd-Three.",
+            "c-JIMMY\nd-Four.\n\nc-BOB AND JIMMY\nd-Five!\n\nc-BO",
+            "c-BOB\nd-Six.",
+        ];
+        let blocks = texts.map(|text| parse(text, From::File).blocks);
+        let scenes: Vec<SceneLines> = ["a", "b", "c"]
+            .iter()
+            .zip(&blocks)
+            .map(|(id, blocks)| SceneLines {
+                id,
+                number: 1,
+                episode: "",
+                blocks,
+            })
+            .collect();
+        let said = |name: &str, id: &str, line: usize| {
+            let voice = voice(&scenes, &people, name, id, line);
+            let scenes = voice.scenes.into_iter().map(|(scene, all)| {
+                let all = all.into_iter().map(|speech| {
+                    let words: Vec<_> = speech.words.into_iter().map(|(_, text)| text).collect();
+                    let here = if speech.here { "*" } else { "" };
+                    format!("{}{here} {}", speech.line, words.join(" "))
+                });
+                format!("{scene}: {}", all.collect::<Vec<_>>().join(" | "))
+            });
+            (scenes.collect::<Vec<_>>(), voice.near)
+        };
+        let near = |scene: &str, line: usize| Some((scene.to_string(), line));
+
+        // The cursor is on the third line of the second speech
+        let (bob, at) = said("BOB", "a", 5);
+        assert_eq!(
+            bob,
+            [
+                "a: 1 One. | 4* (low) Two. Three.",
+                "b: 3 Five!",
+                "c: 1 Six."
+            ]
+        );
+        assert_eq!(at, near("a", 4));
+        // Before the first line, and in someone else's
+        assert_eq!(said("JIMMY", "a", 0).1, near("b", 1));
+        assert_eq!(said("BOB", "b", 1), (said("BOB", "a", 2).0, near("a", 4)));
+        // What they say together
+        assert_eq!(said("BOB AND JIMMY", "a", 0).0, ["b: 3 Five!"]);
+        assert_eq!(said("MIA", "a", 0), (Vec::new(), None));
+        // A name that is still being typed is nobody yet
+        assert_eq!(everyone(&scenes, &people), ["BOB", "JIMMY"]);
     }
 }

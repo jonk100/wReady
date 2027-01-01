@@ -400,8 +400,8 @@ fn a_relationship_survives(name: &str, size: &str) {
     let mut app = App::start(name, size);
     let before = app.file(JIMMY);
     if size == PHONE {
-        app.press("Threads");
-        app.press_in("About this place in the script", "JIMMY");
+        app.press("Panel");
+        app.press_in("Beside the script", "JIMMY");
     } else {
         app.press("Characters");
         app.press_in("Characters, locations and ideas", "Jimmy");
@@ -514,7 +514,7 @@ fn the_text_of_a_part_is_kept_and_says_when_the_file_changed() {
 fn a_thread_survives(name: &str, size: &str) {
     let mut app = App::start(name, size);
     if size == PHONE {
-        app.press("Threads");
+        app.press("Panel");
     } else {
         app.press_in("Scenes", "1 Shed");
     }
@@ -528,7 +528,7 @@ fn a_thread_survives(name: &str, size: &str) {
     assert_eq!(app.value("Name of the new thread"), "The dog");
     assert_eq!(app.value("In this scene it"), "sets up");
     assert_eq!(app.value("Note (optional)"), "Only heard.");
-    app.press_in("About this place in the script", "Add");
+    app.press_in("Beside the script", "Add");
     app.saved("cold-water/threads/the-dog.md", |text| {
         text.contains("effect: setup") && text.contains("Only heard.")
     });
@@ -540,7 +540,7 @@ fn a_thread_survives(name: &str, size: &str) {
     app.ended_after("It is gone.");
     assert_eq!(app.value("Note (optional)"), "It is gone.");
     assert_eq!(app.value("In this scene it"), "opens");
-    app.press_in("About this place in the script", "Save");
+    app.press_in("Beside the script", "Save");
     app.saved("cold-water/threads/the-ladder.md", |text| {
         text.contains("It is gone.")
     });
@@ -565,7 +565,7 @@ fn a_note_can_go_under_a_part_that_is_there() {
     let before = app.file(gary);
     // The name beside the page opens the profile too
     app.write("Shed", "");
-    app.press_in("About this place in the script", "GARY");
+    app.press_in("Beside the script", "GARY");
     app.press_in("Characters, locations and ideas", "Note");
     app.fill("Note", "And to be liked.");
     app.choose("Goes under", "Motivations");
@@ -838,7 +838,7 @@ fn a_thread_is_marked_beside_the_page() {
     app.choose("Thread", "The ladder");
     app.choose("In this scene it", "closes");
     app.fill("Note (optional)", "It was on the roof.");
-    app.press_in("About this place in the script", "Add");
+    app.press_in("Beside the script", "Add");
     app.saved(ladder, |text| {
         text.contains("cold-water/episode-1/s2-roof")
             && text.contains("effect: closes")
@@ -1103,8 +1103,8 @@ fn actors_get_their_own_copies_on_a_phone() {
 fn everything_can_be_reached_on_a_phone() {
     let app = App::start("phone", PHONE);
     let before = app.file(JIMMY);
-    app.press("Threads");
-    app.press_in("About this place in the script", "JIMMY");
+    app.press("Panel");
+    app.press_in("Beside the script", "JIMMY");
     for (button, last) in [("Quote", "Add"), ("Detail", "Save"), ("Note", "Add")] {
         app.press_in("Characters, locations and ideas", button);
         app.press(last);
@@ -1116,12 +1116,83 @@ fn everything_can_be_reached_on_a_phone() {
     app.saved(JIMMY, |text| text == before);
     app.press_in("Characters, locations and ideas", "Close");
 
-    app.press("Threads");
+    app.press("Panel");
     app.press("Add a thread");
     app.choose("Thread", "A new thread…");
     app.fill("Name of the new thread", "The dog");
-    app.press_in("About this place in the script", "Add");
+    app.press_in("Beside the script", "Add");
     app.saved("cold-water/threads/the-dog.md", |text| {
         text.contains("The dog")
     });
+}
+
+const BESIDE: &str = "Beside the script";
+
+/// What someone says and what is written down about how they talk, next to the script.
+#[test]
+fn quotes_and_lines_are_beside_the_page() {
+    let app = App::start("voices", COMPUTER);
+    // Another line for Jimmy, in the next scene
+    app.write("Roof", "");
+    app.key("Enter");
+    app.press("Character");
+    app.write("Roof", "JIMMY");
+    app.key("Enter");
+    app.write("Roof", "Good dog.");
+    app.saved("cold-water/scenes/episode-1/s2-roof.mdx", |text| {
+        text.contains("c-JIMMY\nd-Good dog.")
+    });
+
+    app.press_in(BESIDE, "Lines");
+    app.act("near", json!(["Good dog."]));
+    app.press_in(BESIDE, "Where is the ladder?");
+    app.act("after", json!([""]));
+    app.act("near", json!(["Where is the ladder?"]));
+    // The list follows the cursor to someone else
+    app.write("Shed", "");
+    app.act("near", json!(["Not here."]));
+    // Until someone is chosen
+    app.choose("Whose", "JIMMY");
+    app.act("near", json!(["Where is the ladder?"]));
+    app.choose("Whose", "MIA");
+    app.sees("MIA doesn't say anything in the script yet.");
+
+    app.press_in(BESIDE, "Quotes");
+    assert_eq!(app.value("Whose"), "MIA");
+    app.sees("Nothing is written down about how MIA talks yet.");
+    app.choose("Whose", "Whoever is speaking");
+    app.sees("Nothing is written down about how GARY talks yet.");
+    app.press_in(BESIDE, "Add a quote");
+    app.fill("Something Gary says", "Ask my lawyer.");
+    app.press("Add");
+    app.saved("cold-water/characters/gary.md", |text| {
+        text.contains("Ask my lawyer.")
+    });
+    app.press_in("Characters, locations and ideas", "Close");
+    app.sees("Ask my lawyer.");
+    app.press_in(BESIDE, "Scene");
+    app.gone("Ask my lawyer.");
+    app.sees("Threads in this scene");
+}
+
+#[test]
+fn quotes_and_lines_are_in_the_panel_on_a_phone() {
+    let app = App::start("voices-phone", PHONE);
+    app.press("Panel");
+    app.press_in(BESIDE, "Lines");
+    app.choose("Whose", "GARY");
+    app.press_in(BESIDE, "Not here.");
+    app.gone("Whose");
+    app.press("Panel");
+    app.act("near", json!(["Not here."]));
+    app.press_in(BESIDE, "Quotes");
+    app.sees("Nothing is written down about how GARY talks yet.");
+    // A profile opens over the panel, which is still there afterwards
+    app.press_in(BESIDE, "Add a quote");
+    app.fill("Something Gary says", "Ask my lawyer.");
+    app.press("Add");
+    app.press_in("Characters, locations and ideas", "Close");
+    app.sees("Ask my lawyer.");
+    app.press_in(BESIDE, "Close");
+    app.gone("Whose");
 }
