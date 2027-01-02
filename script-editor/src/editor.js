@@ -107,10 +107,16 @@ function select(scene, start, end = start) {
 /* ── Notes ── */
 
 let spots = []; // the words with a note: { id, words, before }
-const marked = new Map(); // scene id -> the ranges of those words
+let found = new Map(); // scene id -> the words that are looked for: { line, start, end, now }
+const marked = new Map(); // scene id -> the ranges of all of those, each with its colour
 // Coloured without touching the lines, so it can't get into the script
-const highlight = globalThis.CSS?.highlights ? new Highlight() : null;
-if (highlight) CSS.highlights.set("noted", highlight);
+const colours = globalThis.CSS?.highlights &&
+  Object.fromEntries(["noted", "found", "found-now"].map((name, priority) => {
+    const colour = new Highlight();
+    colour.priority = priority;
+    CSS.highlights.set(name, colour);
+    return [name, colour];
+  }));
 
 const flat = (scene) => scene.lines.map((line) => line.text).join("\n");
 
@@ -135,17 +141,21 @@ function find(scene, { words, before }) {
 }
 
 function mark(scene) {
-  if (!highlight) return;
-  for (const range of marked.get(scene.id) ?? []) highlight.delete(range);
-  const found = spots.filter((spot) => spot.id === scene.id).map((spot) => find(scene, spot));
-  const ranges = found.filter(Boolean).map(({ start, end }) => {
+  if (!colours) return;
+  for (const [colour, range] of marked.get(scene.id) ?? []) colour.delete(range);
+  const places = [
+    ...spots.filter((spot) => spot.id === scene.id).map((spot) => ["noted", find(scene, spot)]),
+    ...(found.get(scene.id) ?? []).map(({ line, start, end, now }) =>
+      [now ? "found-now" : "found", { start: { line, offset: start }, end: { line, offset: end } }]),
+  ];
+  const ranges = places.filter(([, place]) => place).map(([name, { start, end }]) => {
     const range = document.createRange();
     range.setStart(...domPoint(scene, start));
     range.setEnd(...domPoint(scene, end));
-    return range;
+    return [colours[name], range];
   });
   marked.set(scene.id, ranges);
-  for (const range of ranges) highlight.add(range);
+  for (const [colour, range] of ranges) colour.add(range);
 }
 
 /** The selected words, without the spaces around them. */
@@ -424,6 +434,12 @@ document.addEventListener("keydown", (event) => {
     tell(key === "s" ? "save" : "pdf");
     return;
   }
+  if (command && key === "f") {
+    event.preventDefault();
+    const words = chosen()?.spot.words;
+    tell({ find: words && !words.includes("\n") ? words : null });
+    return;
+  }
   if (key === "escape") tell("escape");
   if (event.target.closest?.("input, select, textarea")) return;
   if (command && (key === "z" || key === "y")) {
@@ -617,6 +633,13 @@ async function load(id, lines) {
   draw(scene);
 }
 
+/** Puts the cursor back in the script. */
+function resume(place) {
+  const scene = scenes.get(place?.id);
+  const fits = ({ line }) => line < scene.lines.length;
+  if (scene && usable(scene) && fits(place.start) && fits(place.end)) select(scene, place.start, place.end);
+}
+
 tell("ready");
 while (true) {
   const message = await dioxus.recv();
@@ -627,26 +650,33 @@ while (true) {
     spots = message.spots;
     for (const scene of scenes.values()) mark(scene);
   }
-  if (message.resume && last && !narrow.matches) {
-    const scene = scenes.get(last.id);
-    const fits = ({ line }) => line < scene.lines.length;
-    if (scene && usable(scene) && fits(last.start) && fits(last.end)) select(scene, last.start, last.end);
+  if ("found" in message) {
+    const before = found;
+    found = Map.groupBy(message.found ?? [], ({ id }) => id);
+    for (const id of new Set([...before.keys(), ...found.keys()])) if (scenes.has(id)) mark(scenes.get(id));
+    // After the search the cursor goes to what was found last, unless it is in the script
+    if (!message.found && !narrow.matches && !sceneOf(document.activeElement)) {
+      const [id, place] = [...before].map(([id, all]) => [id, all.find(({ now }) => now)]).find(([, now]) => now) ?? [];
+      const at = place && { line: place.line, offset: place.start };
+      resume(at ? { id, start: at, end: at } : last);
+    }
   }
+  if (message.resume && !narrow.matches) resume(last);
   if (message.go) {
-    const { id, end, spot, line } = message.go;
+    const { id, end, spot, line, offset = 0, look } = message.go;
     await areaOf(id);
     // Wait for the window to show the right episode
     await new Promise((done) => setTimeout(done, 30));
     const scene = scenes.get(id);
     if (!scene || !usable(scene)) continue;
-    const start = line < scene.lines.length ? { line, offset: 0 } : null;
+    const start = line < scene.lines.length ? { line, offset } : null;
     const place = spot ? find(scene, spot) : start && { start };
     if (place) {
       if (narrow.matches) {
         document.activeElement?.blur();
         tell("uncover");
         await new Promise((done) => setTimeout(done, 60));
-      } else select(scene, place.start); // no selection: the next letter would replace the words
+      } else if (!look) select(scene, place.start); // no selection: the next letter would replace the words
       scene.el.children[place.start.line].scrollIntoView({ block: "center" });
       reading();
       continue;

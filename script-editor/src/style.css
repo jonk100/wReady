@@ -122,6 +122,34 @@ button { padding: 0.25rem 0.5rem; border: 0; border-radius: 3px; background: non
 .scenes .place { display: block; width: calc(100% - 2.25rem); margin-left: 2.25rem; padding: 0.125rem 0.5rem; border: 1px dashed var(--line); font-size: 0.8125rem; text-align: left; }
 .scenes .place:hover { border-color: var(--accent); background: var(--bg-hover); color: var(--text-bright); }
 
+/* ── Search ── */
+@media (min-width: 701px) { .scenes[data-behind="true"] { display: none; } }
+.scenes.finder { padding-top: 0; }
+.finder-top { position: sticky; top: 0; z-index: 1; margin: 0 -0.5rem; padding: 0.5rem 0.5rem 0.25rem; background: var(--bg); }
+.finder-title { display: flex; align-items: center; justify-content: space-between; padding-left: 0.5rem; color: var(--text-bright); }
+.finder .mark-form { margin-top: 0.25rem; }
+.finder .mark-form button { padding: 0.25rem 0.5rem; }
+.finder p { margin: 0.5rem 0.5rem 0; color: var(--text-soft); line-height: 1.35; }
+.finder p.beside-problem { color: #ff9d8a; }
+.finder small { color: var(--text-soft); font-size: 0.8125rem; font-weight: 400; }
+.finder-one, .finder-tick { display: block; box-sizing: border-box; width: 100%; padding: 0.375rem 0.5rem; border-radius: 3px; color: var(--text); line-height: 1.35; text-align: left; cursor: pointer; }
+.finder-tick { display: grid; grid-template-columns: 1.5rem 1fr; }
+.finder-tick:hover { background: #1f1f1c; }
+.finder-tick[aria-current] { background: var(--bg-hover); }
+.finder-tick input { width: 1rem; height: 1rem; margin: 0.125rem 0 0; accent-color: var(--accent); }
+.finder :is(.finder-one, .finder-tick) small { display: block; }
+.finder-one strong { display: block; }
+.finder-line { display: -webkit-box; overflow: hidden; overflow-wrap: anywhere; -webkit-box-orient: vertical; -webkit-line-clamp: 3; }
+.finder-line mark { border-radius: 2px; background: var(--accent); color: #1b1604; }
+.finder-others { display: flex; flex-wrap: wrap; gap: 0.375rem; margin: 0.375rem 0.5rem 0; }
+.finder-others button { border: 1px solid var(--line); color: var(--text); }
+.finder-speech { color: var(--text-soft); }
+.finder .finder-replace { display: block; width: calc(100% - 1rem); margin: 0.75rem 0.5rem 0; padding: 0.375rem; background: var(--accent); color: #1b1604; }
+.finder .finder-replace:hover { background: var(--accent); }
+.finder .finder-replace:disabled { opacity: 0.5; cursor: default; }
+::highlight(found) { background-color: #ffd76a; }
+::highlight(found-now) { background-color: #e07b1f; color: #000; }
+
 /* ── The page ── */
 .paper {
   box-sizing: border-box;
@@ -384,6 +412,13 @@ button { padding: 0.25rem 0.5rem; border: 0; border-radius: 3px; background: non
   .scene-text p[data-type="dialogue"] { margin-inline: 2.5ch; max-width: none; }
 
   .scenes, .beside { display: none; z-index: 4; background: var(--bg-bar); font-size: 1rem; }
+  .finder-top { padding-top: 0.25rem; background: var(--bg-bar); }
+  .finder-one, .finder-tick { padding-block: 0.625rem; }
+  .finder-tick input { width: 1.25rem; height: 1.25rem; margin: 0; }
+  .finder-tick { grid-template-columns: 2rem 1fr; }
+  .finder-bar { position: fixed; top: 3.25rem; right: 0; left: 0; z-index: 2; display: flex; padding: 0 0.25rem; border-bottom: 1px solid var(--line); background: var(--bg-bar); }
+  .finder-bar button { color: var(--text); }
+  .finder-bar .finder-list { flex: 1; font-variant-numeric: tabular-nums; }
   .scenes[data-open="true"] { display: block; inset: 0; width: auto; padding: 0 0.75rem 2rem; }
   .beside[data-open="true"] {
     position: fixed;

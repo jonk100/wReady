@@ -56,6 +56,15 @@ const press = (button, within) =>
     el.click();
   });
 
+/** Presses a button twice, without waiting for what the first time does. */
+const twice = (button) =>
+  patiently(() => {
+    const all = [...document.querySelectorAll("button")].filter(shown);
+    const el = reach(only(all.filter((el) => name(el) === button), `the button “${button}”`, all.map(name)));
+    el.click();
+    el.click();
+  });
+
 /** Presses the button whose words start with this. */
 const pressStart = (start, within) =>
   patiently(async () => {
@@ -159,11 +168,32 @@ const hold = (scene) =>
     const free = title.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
     if (free) throw new Error("The menu of the browser would open too");
   });
-/** Exactly these words are coloured because there is a note on them. */
-const noted = (words) =>
+/** Exactly these words have this colour: of a note, of what is looked for, or of where the search is. */
+const coloured = (colour, words) =>
   patiently(() => {
-    const now = [...CSS.highlights.get("noted")].map(String);
+    const now = [...CSS.highlights.get(colour)].map(String);
     if (JSON.stringify(now.sort()) !== JSON.stringify(words.sort())) throw new Error(`What is coloured: ${now.join(" | ")}`);
+  });
+const noted = (words) => coloured("noted", words);
+/** These words of the script are on the screen, with nothing over them. */
+const inSight = (words) =>
+  patiently(() => {
+    const found = [...document.querySelectorAll(".scene-text p")].filter((p) => p.textContent === words && shown(p));
+    const line = only(found, `the line “${words}”`, []);
+    const box = line.getBoundingClientRect();
+    if (!line.contains(document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2))) throw new Error(`“${words}” is out of sight`);
+  });
+/** Presses a key together with Ctrl. */
+const ctrl = (key) =>
+  patiently(() => {
+    const event = { key, ctrlKey: true, bubbles: true, cancelable: true };
+    const free = (document.activeElement ?? document.body).dispatchEvent(new KeyboardEvent("keydown", event));
+    if (free) throw new Error(`Ctrl+${key} does nothing`);
+  });
+/** The keyboard is in the box under this label. */
+const inBox = (label) =>
+  patiently(() => {
+    if (document.activeElement !== box(label)) throw new Error(`The keyboard isn't in “${label}”`);
   });
 /** The cursor stands right after these words, with nothing selected. */
 const after = (words) =>

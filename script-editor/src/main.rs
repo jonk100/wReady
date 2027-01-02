@@ -9,9 +9,11 @@ mod blocks;
 #[cfg(all(feature = "screens", not(target_os = "android")))]
 mod driver;
 mod files;
+mod finder;
 mod insight;
 mod pages;
 mod profiles;
+mod search;
 mod shelf;
 mod state;
 mod threads;

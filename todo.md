@@ -78,7 +78,7 @@
 [x] - script editor: "Ideas" next to Characters: write anything down first, move it to a character, a location, a thread or a new scene later (Jon, 2026-12-30)
 [x] - script editor: notes on a scene or a line that aren't in the script: long-press or right-click on the scene's title for the whole scene; select words and a Note button appears for a line; the title shows how many there are; notes never print (Jon said yes to this on 2026-12-30). Then an idea can also move to a scene that is there already
 [x] - script editor: tabs in the panel beside the page: a character's saved quotes, and everything they say in order (Jon, 2026-12-30)
-[ ] - script editor: search through the whole script, and replace a name everywhere (Jon, 2026-12-30)
+[x] - script editor: search through the whole script, and replace a name everywhere (Jon, 2026-12-30)
 [x] - script editor: Android app
 [x] - script editor: put the Android app on Jon's phone and sync the script with Syncthing
 [ ] - threads: write descriptions for the six threads that have none (finchley-characterization, institution-absurdity, institution-records, institution-surveillance, john-survival, ringo-thread)

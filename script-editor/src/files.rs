@@ -26,6 +26,7 @@ use crate::blocks::{
 };
 use crate::insight::{Idea, Moment, Notes, Person, Spot};
 use crate::profiles::{self, Profile, Sort};
+use crate::search::{self, ABOUT, GROUPS, Place, Rename, Text};
 use crate::threads::{self, Change};
 
 #[derive(Debug, Clone, PartialEq)]
@@ -173,6 +174,25 @@ pub struct Written {
     pub known: Option<String>,
 }
 
+/// Another name for someone or something, and where.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Everywhere {
+    pub rename: Rename,
+    /// The places in the scenes that stay as they are.
+    pub except: Vec<Place>,
+    /// The kinds of files that change too, besides the text of the scenes.
+    pub kinds: Vec<&'static str>,
+}
+
+/// The files that got another name in them, and in how many places it was in the text of the
+/// scenes and in the rest.
+#[derive(Debug, PartialEq)]
+pub struct Renamed {
+    pub files: Vec<Written>,
+    pub in_script: usize,
+    pub elsewhere: usize,
+}
+
 /// Something that is there already, by its id, or a new one with this name.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Named {
@@ -289,6 +309,23 @@ fn note_file(scene: &str, spot: Option<&Spot>, text: &str) -> String {
     });
     let text = idea_file(text);
     format!("---\nscene: {}\n{spot}---\n\n{text}", quoted(scene))
+}
+
+/// A note whose words changed in its scene is about the new ones.
+fn with_scene(raw: String, moved: &HashMap<String, search::Moved>) -> String {
+    let (front, text) = split_file(&raw);
+    let spot = field(front, "scene")
+        .and_then(|scene| moved.get(&scene))
+        .zip(field(front, "words"))
+        .and_then(|(moved, words)| {
+            let before = field(front, "before").unwrap_or_default();
+            moved.follow(&Spot { words, before })
+        });
+    let Some(spot) = spot else {
+        return raw;
+    };
+    let front = set_field(front, "words", &quoted(&spot.words));
+    set_field(&front, "before", &quoted(&spot.before)) + text
 }
 
 /// Splits the file of an idea or a note into what it is about and its words.
@@ -1318,6 +1355,100 @@ impl Library {
         found
     }
 
+    /// Every file of a script, except second versions from another device.
+    pub fn everything(&self, project: &str) -> Vec<Text> {
+        let mut found = Vec::new();
+        for kind in GROUPS.iter().flat_map(|(_, kinds)| *kinds).copied() {
+            let ids = if kind == ABOUT {
+                vec![format!("{project}/about")]
+            } else {
+                let all = self.texts(kind, project, &mut Vec::new(), &mut Vec::new());
+                all.into_iter().map(|(id, _)| id).collect()
+            };
+            // Read again, because these are written back with the line ends they have
+            found.extend(ids.into_iter().filter_map(|id| {
+                let raw = self.text_of(kind, &id).ok()?.1;
+                Some(Text { kind, id, raw })
+            }));
+        }
+        found
+    }
+
+    /// Gives a name another one in every scene and in these kinds of files, all or nothing.
+    /// The words that a note is about change along with their scene.
+    pub fn rename_everywhere(&self, project: &str, change: &Everywhere) -> Result<Renamed> {
+        let _lock = self.lock();
+        let Everywhere {
+            rename,
+            except,
+            kinds,
+        } = change;
+        let texts = self.everything(project);
+        let mut moved = HashMap::new();
+        let mut done = Renamed {
+            files: Vec::new(),
+            in_script: 0,
+            elsewhere: 0,
+        };
+        // The scenes come before the notes on them
+        for Text { kind, id, raw } in texts {
+            let mut next = raw.clone();
+            if kind == "scenes" {
+                let (front, body) = split_file(&raw);
+                let mut text = blocks::parse(body, blocks::From::File);
+                let own = rename.in_blocks(&id, &mut text.blocks, except);
+                if own.count() > 0 {
+                    done.in_script += own.count();
+                    let body = blocks::write(&text.blocks, &text.tail);
+                    next = sync_heading(front, split_file(&raw).1, &body) + &body;
+                    moved.insert(id.clone(), own);
+                }
+            }
+            if kinds.contains(&kind) {
+                let (changed, count) = rename.in_file(kind, &next);
+                done.elsewhere += count;
+                next = changed;
+            }
+            if kind == NOTES {
+                next = with_scene(next, &moved);
+            }
+            if next == raw {
+                continue;
+            }
+            anyhow::ensure!(
+                search::still_reads(&raw, &next),
+                "the new name doesn't fit in {}",
+                shown(kind, &id)
+            );
+            done.files.push(Written {
+                kind,
+                id,
+                back: Some(raw),
+                known: Some(next),
+            });
+        }
+        for (index, file) in done.files.iter().enumerate() {
+            let write = |file: &Written, from: &Option<String>, to: &Option<String>| {
+                let name = self.text_of(file.kind, &file.id)?.0;
+                let (from, to) = (from.as_deref(), to.as_deref());
+                self.write_text(
+                    file.kind,
+                    &name,
+                    from.unwrap_or_default(),
+                    to.unwrap_or_default(),
+                )
+            };
+            if let Err(error) = write(file, &file.back, &file.known) {
+                for file in &done.files[..index] {
+                    write(file, &file.known, &file.back)
+                        .context("only some of the files were changed")?;
+                }
+                return Err(error);
+            }
+        }
+        Ok(done)
+    }
+
     /// How many beats belong to a scene.
     pub fn beats_of(&self, id: &str) -> usize {
         fn count(folder: &Path, id: &str) -> usize {
@@ -1772,6 +1903,87 @@ pub mod tests {
         fs::write(stray, "Hello\n").unwrap();
         assert_eq!(library.notes("show").problems.len(), 1);
         assert_eq!(library.notes("show").on_scenes, now);
+    }
+
+    #[test]
+    fn a_name_changes_everywhere_and_comes_back() {
+        let (root, library) = sample("everywhere");
+        let folder = root.0.join("src/content/scripts/show");
+        let shed = folder.join("scenes/episode-1/s1-shed.mdx");
+        let raw = fs::read_to_string(&shed).unwrap();
+        let raw = raw.replace("\"shed\"", "\"Bob's shed\"");
+        let raw = raw.replace(
+            "a-One.",
+            "s-INT. BOB'S SHED\n\nc-BOB\nd-Bob  Hope?\n\na-Bob.",
+        );
+        fs::write(&shed, raw).unwrap();
+        for (file, text) in [
+            ("about.mdx", "---\ntitle: \"Show\"\nlogline: Bob!\n---\r\n"),
+            ("characters/bob.md", "---\nname: \"Bob\"\n---\n\nBob.\r\n"),
+            ("plots/a.mdx", "---\ntitle: Bob\nplotLevel: \"A\"\n---\n"),
+        ] {
+            let file = folder.join(file);
+            fs::create_dir_all(file.parent().unwrap()).unwrap();
+            fs::write(file, text).unwrap();
+        }
+        let id = "show/episode-1/s1-shed";
+        let spot = Spot {
+            words: "BOB\nBob".into(),
+            before: "".into(),
+        };
+        library.new_note(id, Some(&spot), "Bob?").unwrap();
+        let all = || library.everything("show");
+        let before = all();
+        assert_eq!(before.len(), 7);
+
+        let text = blocks::parse(split_file(&library.read(id).unwrap().raw).1, From::File);
+        let words = search::Words::exactly("Bob").unwrap();
+        let hits = search::in_scene(&words, id, &text.blocks);
+        let mut change = Everywhere {
+            rename: Rename::new("Bob", "Al").unwrap(),
+            except: vec![hits[3].place.clone()],
+            kinds: vec![ABOUT, "scenes", "characters"],
+        };
+        let done = library.rename_everywhere("show", &change).unwrap();
+        assert_eq!((done.in_script, done.elsewhere), (3, 4));
+        let raw = library.read(id).unwrap().raw;
+        assert!(raw.contains("title: \"Al's shed\""));
+        assert!(raw.ends_with("s-INT. AL'S SHED\n\nc-AL\nd-Al Hope?\n\na-Bob.\n"));
+        assert_eq!(library.notes("show").profiles[0].name, "Al");
+        let note = &library.notes("show").on_scenes[0];
+        assert_eq!(note.text, "Bob?");
+        assert_eq!(note.spot.as_ref().unwrap().words, "AL\nAl");
+        let plot = |text: &&Text| text.kind == "plots";
+        assert_eq!(all().iter().find(plot), before.iter().find(plot));
+        library.put_back(&done.files).unwrap();
+        assert_eq!(all(), before);
+
+        // A name that would make a file unreadable changes nothing at all
+        change.rename = Rename::new("Bob", "Al: x").unwrap();
+        change.kinds.push("plots");
+        assert!(library.rename_everywhere("show", &change).is_err());
+        assert_eq!(all(), before);
+    }
+
+    /// Renaming someone in the real script and back gives the same files.
+    #[test]
+    fn a_name_in_the_real_script_changes_and_comes_back() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        let library = Library::open(root).unwrap();
+        for text in library.everything("her-majestys-displeasure") {
+            let there = Rename::new("Nigel", "Zebedee").unwrap();
+            let back = Rename::new("Zebedee", "Nigel").unwrap();
+            let (now, count) = there.in_file(text.kind, &text.raw);
+            assert!(search::still_reads(&text.raw, &now), "{}", text.id);
+            assert_eq!(back.in_file(text.kind, &now), (text.raw.clone(), count));
+            if text.kind == "scenes" {
+                let (_, body) = split_file(&text.raw);
+                let mut lines = parse(body, From::File);
+                there.in_blocks(&text.id, &mut lines.blocks, &[]);
+                back.in_blocks(&text.id, &mut lines.blocks, &[]);
+                assert_eq!(write(&lines.blocks, &lines.tail), body, "{}", text.id);
+            }
+        }
     }
 
     #[test]

@@ -15,12 +15,13 @@ use tokio::time::{sleep, timeout};
 
 use crate::blocks::{self, Block, From, Kind, Source};
 use crate::files::{
-    Episode, EpisodePlace, Library, NEW_SCENE, Named, Order, Saved, SceneFile, Target, UNPLACED,
-    Written,
+    Episode, EpisodePlace, Everywhere, Library, NEW_SCENE, Named, Order, Saved, SceneFile, Target,
+    UNPLACED, Written,
 };
 use crate::insight::{self, Idea, Insight, Moment, Notes, Parts, SceneLines, Spot, Voice};
 use crate::pages::{self, Part};
 use crate::profiles::{self, Change as Addition, Profile, Sort};
+use crate::search::{self, GROUPS, Hit, Place, Rename, Text, Words};
 use crate::threads::Change;
 
 const SAVE_DELAY: Duration = Duration::from_millis(700);
@@ -57,6 +58,8 @@ enum FromPage {
     Save,
     Pdf,
     Escape,
+    /// Opens the search, for the selected words if there are any.
+    Find(Option<String>),
     /// The app is in front again.
     Returned,
 }
@@ -411,6 +414,33 @@ fn kept_spot(drafts: &BTreeMap<String, String>, form: &str) -> Option<Spot> {
     serde_json::from_str(drafts.get(&format!("{form}spot"))?).ok()
 }
 
+/// The search that is open.
+#[derive(Clone, PartialEq)]
+pub struct Search {
+    pub words: String,
+    /// Whether the words get others in their place.
+    pub replacing: bool,
+    pub new: String,
+    /// Which of the places in the scenes was gone to last.
+    pub now: Option<usize>,
+    /// The places that keep the words, and the groups of files that do.
+    pub except: Vec<Place>,
+    pub except_groups: Vec<&'static str>,
+    /// While the files are being changed.
+    pub busy: bool,
+    /// Counts how often it was opened, for a new box each time.
+    pub opened: usize,
+}
+impl Search {
+    pub fn wanted(&self) -> Option<Words> {
+        if self.replacing {
+            Words::exactly(&self.words)
+        } else {
+            Words::like(&self.words)
+        }
+    }
+}
+
 /// What opens over the script. On a computer only the scripts and the
 /// copies do: the rest is always there.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -420,6 +450,7 @@ pub enum Drawer {
     Copies,
     Scenes,
     Beside,
+    Search,
 }
 
 /// What the panel beside the page shows.
@@ -483,6 +514,9 @@ pub struct App {
     /// Who the quotes and the lines are of, or nothing for whoever is speaking at the cursor.
     pub whose: Signal<Option<String>>,
     pub shelf: Signal<Option<Shelf>>,
+    pub search: Signal<Option<Search>>,
+    /// Every file of the script, while the search is open.
+    pub texts: Signal<Vec<Text>>,
     /// Words typed in forms that aren't added yet.
     drafts: CopyValue<BTreeMap<String, String>>,
     drafts_waiting: CopyValue<bool>,
@@ -660,6 +694,8 @@ impl App {
             tab: Signal::new(Tab::Scene),
             whose: Signal::new(None),
             shelf: Signal::new(shelf),
+            search: Signal::new(None),
+            texts: Signal::new(Vec::new()),
             drafts: CopyValue::new(drafts.texts),
             drafts_waiting: CopyValue::new(false),
             drafts_written: CopyValue::new(String::new()),
@@ -861,7 +897,9 @@ impl App {
                 });
             }
             FromPage::Pdf => self.pdf(),
+            FromPage::Find(words) => self.find(words),
             FromPage::Escape if self.shelf.peek().is_some() => self.shelf_back(),
+            FromPage::Escape if self.only_searching() => self.close_search(),
             FromPage::Escape => {
                 let (mut moving, mut form) = (self.moving, self.form);
                 moving.set(None);
@@ -949,6 +987,7 @@ impl App {
         if !self.finish().await {
             return self.say("The other script isn't open yet, because some words in this one aren't saved. Look at the message at the top right.");
         }
+        self.close_search();
         // Nothing waits from here on, so no words can arrive for the script that goes away
         let App {
             project: mut own,
@@ -1143,6 +1182,214 @@ impl App {
         self.bring_in_view(id);
         self.close_drawer();
         self.tell(json!({ "go": { "id": id, "line": line } }));
+    }
+
+    /* ── Search ── */
+
+    /// Opens the search, for these words or for those of the last time it was open.
+    pub fn find(self, words: Option<String>) {
+        let (mut search, mut drawer, mut moving) = (self.search, self.drawer, self.moving);
+        let (before, opened) = match search.peek().as_ref() {
+            Some(search) => (search.words.clone(), search.opened + 1),
+            None => (String::new(), 0),
+        };
+        moving.set(None);
+        search.set(Some(Search {
+            words: words.unwrap_or(before),
+            replacing: false,
+            new: String::new(),
+            now: None,
+            except: Vec::new(),
+            except_groups: Vec::new(),
+            busy: false,
+            opened,
+        }));
+        drawer.set(Some(Drawer::Search));
+        self.read_texts();
+    }
+
+    /// Whether nothing is open over the search.
+    fn only_searching(self) -> bool {
+        self.search.peek().is_some()
+            && self.moving.peek().is_none()
+            && self.form.peek().is_none()
+            && self.marking.peek().is_none()
+            && matches!(*self.drawer.peek(), None | Some(Drawer::Search))
+    }
+
+    /// Closes the search. The cursor goes to the place that was gone to last.
+    pub fn close_search(self) {
+        let (mut search, mut drawer, mut texts) = (self.search, self.drawer, self.texts);
+        if search.peek().is_none() {
+            return;
+        }
+        search.set(None);
+        texts.set(Vec::new());
+        if *drawer.peek() == Some(Drawer::Search) {
+            drawer.set(None);
+        }
+        self.tell(json!({ "found": null }));
+    }
+
+    pub fn change_search(self, change: impl FnOnce(&mut Search)) {
+        let mut search = self.search;
+        if let Some(search) = search.write().as_mut() {
+            change(search);
+        }
+    }
+
+    /// Looks for other words.
+    pub fn look_for(self, words: String) {
+        let same = |search: &Search| search.words == words;
+        if !self.search.peek().as_ref().is_some_and(same) {
+            self.change_search(|search| {
+                search.words = words;
+                search.now = None;
+                search.except.clear();
+            });
+        }
+    }
+
+    /// Every place in the scenes with the words, in the order of the script.
+    pub fn hits(self) -> Vec<Hit> {
+        let wanted = self.search.read().as_ref().and_then(Search::wanted);
+        let Some(words) = wanted else {
+            return Vec::new();
+        };
+        self.places_of(&words)
+    }
+
+    pub fn places_of(self, words: &Words) -> Vec<Hit> {
+        let scenes = self.scenes.read();
+        let hits = scenes
+            .iter()
+            .flat_map(|scene| search::in_scene(words, &scene.file.id, &scene.blocks));
+        hits.collect()
+    }
+
+    /// Goes to the next or the previous place, and stays in the search.
+    pub fn step(self, back: bool) {
+        let hits = self.hits();
+        let Some(last) = hits.len().checked_sub(1) else {
+            return;
+        };
+        let now = self.search.peek().as_ref().and_then(|search| search.now);
+        let now = now.filter(|now| *now <= last);
+        let next = match now {
+            Some(now) if back => now.checked_sub(1).unwrap_or(last),
+            Some(now) => (now + 1) % (last + 1),
+            // The first one from the cursor on, or the last one before it
+            None => {
+                let scenes = self.scenes.peek();
+                let place = |id: &str| scenes.iter().position(|scene| scene.file.id == id);
+                let at = self.at.peek();
+                let at = at.as_ref().map(|at| (place(&at.id), at.line));
+                let first = hits
+                    .iter()
+                    .position(|hit| Some((place(&hit.place.scene), hit.line)) >= at);
+                match first {
+                    Some(first) if !back => first,
+                    Some(first) => first.checked_sub(1).unwrap_or(last),
+                    None if back => last,
+                    None => 0,
+                }
+            }
+        };
+        self.show_hit(next, &hits[next], true);
+    }
+
+    /// Goes to one of the places: with the cursor, or only to `look`.
+    pub fn show_hit(self, index: usize, hit: &Hit, look: bool) {
+        self.change_search(|search| search.now = Some(index));
+        self.bring_in_view(&hit.place.scene);
+        self.close_drawer();
+        let offset = hit.span().0;
+        self.tell(json!({
+            "go": { "id": hit.place.scene, "line": hit.line, "offset": offset, "look": look }
+        }));
+    }
+
+    /// Has the typing area colour these places.
+    pub fn show_hits(self, hits: &[Hit], now: Option<usize>) {
+        let found = hits.iter().enumerate().map(|(index, hit)| {
+            let (start, end) = hit.span();
+            let now = now == Some(index);
+            json!({ "id": hit.place.scene, "line": hit.line, "start": start, "end": end, "now": now })
+        });
+        self.tell(json!({ "found": found.collect::<Vec<_>>() }));
+    }
+
+    /// Reads the files that the search looks in besides the scenes.
+    fn read_texts(self) {
+        if self.search.peek().is_none() {
+            return;
+        }
+        let (library, project) = (self.library.read().clone(), self.project.peek().clone());
+        run(async move {
+            let read = spawn_blocking(move || library.everything(&project)).await;
+            let mut texts = self.texts;
+            if let (Ok(read), true) = (read, self.search.peek().is_some())
+                && read != *texts.peek()
+            {
+                texts.set(read);
+            }
+        });
+    }
+
+    /// Puts the new words in every place that isn't left out.
+    pub fn replace(self) {
+        // A second click would find nothing left, and take the first one's Undo away
+        let search = self.search.peek().clone().filter(|search| !search.busy);
+        let Some(search) = search else {
+            return;
+        };
+        let Some(rename) = Rename::new(&search.words, &search.new) else {
+            return;
+        };
+        let groups = GROUPS.iter();
+        let groups = groups.filter(|(name, _)| !search.except_groups.contains(name));
+        let change = Everywhere {
+            rename,
+            except: search.except,
+            kinds: groups.flat_map(|(_, kinds)| *kinds).copied().collect(),
+        };
+        self.change_search(|search| search.busy = true);
+        run(async move {
+            let done = self
+                .reorganise(move |library, project, _| library.rename_everywhere(project, &change));
+            let done = done.await;
+            self.change_search(|search| search.busy = false);
+            let Some(done) = done else {
+                return;
+            };
+            self.change_search(|own| {
+                own.words = search.new.clone();
+                own.replacing = false;
+                own.new.clear();
+                own.now = None;
+                own.except.clear();
+                own.opened += 1;
+            });
+            let places = |count: usize| match count {
+                1 => "1 place".to_string(),
+                count => format!("{count} places"),
+            };
+            let (script, rest) = (places(done.in_script), places(done.elsewhere));
+            let places = match (done.in_script, done.elsewhere) {
+                (_, 0) => format!("{script} in the script"),
+                (0, _) => format!("{rest} in your notes"),
+                _ => format!("{script} in the script and {rest} in your notes"),
+            };
+            let mut notice = self.notice;
+            notice.set(Some(Notice {
+                text: format!(
+                    "“{}” is now “{}” in {places}.",
+                    search.words.trim(),
+                    search.new.trim()
+                ),
+                undo: Some(Undo::Files(done.files)),
+            }));
+        });
     }
 
     fn bring_in_view(self, id: &str) {
@@ -1363,6 +1610,7 @@ impl App {
             let mut own = self.notes;
             own.set(notes);
         }
+        self.read_texts();
         // The view of an episode that is gone moves on once the scenes are known
         self.take_episodes(contents.film, contents.episodes);
         let files = contents.scenes;
@@ -1735,6 +1983,7 @@ impl App {
                 if *self.project.peek() == own {
                     let mut notes = self.notes;
                     notes.set(now);
+                    self.read_texts();
                 }
                 match done {
                     Ok(done) => return Some(done),

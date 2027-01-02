@@ -1196,3 +1196,125 @@ fn quotes_and_lines_are_in_the_panel_on_a_phone() {
     app.press_in(BESIDE, "Close");
     app.gone("Whose");
 }
+
+const SEARCH: &str = "Search";
+const ROOF: &str = "cold-water/scenes/episode-1/s2-roof.mdx";
+
+#[test]
+fn words_are_found_in_the_script_and_its_notes() {
+    let app = App::start("search", COMPUTER);
+    app.act("ctrl", json!(["f"]));
+    app.act("inBox", json!(["Find"]));
+    app.fill("Find", "LADDER");
+    app.sees("1 place in 1 scene");
+    app.act("coloured", json!(["found", ["ladder"]]));
+    app.press_in(SEARCH, "Where is the ladder?");
+    app.act("after", json!(["Where is the "]));
+    app.act("coloured", json!(["found-now", ["ladder"]]));
+    // What is typed there is saved, and the colour stays on the words
+    app.act("type", json!(["big "]));
+    app.saved(SHED, |text| text.contains("d-Where is the big ladder?"));
+    app.act("coloured", json!(["found-now", ["ladder"]]));
+    // A thread opens in the panel beside its first scene
+    app.press_in(SEARCH, "The ladder The ladder");
+    app.sees("Threads in this scene");
+
+    app.fill("Find", "tar");
+    app.sees("Not in the script.");
+    app.press_in(SEARCH, "Shed Smells of tar.");
+    app.press_in("Characters, locations and ideas", "Close");
+    app.press_in(SEARCH, "Close");
+    app.act("coloured", json!(["found", []]));
+    app.press("1 Shed");
+}
+
+#[test]
+fn a_search_goes_from_place_to_place() {
+    let app = App::start("search-steps", COMPUTER);
+    app.write("Shed", "");
+    app.press("Search");
+    // In every episode, from the cursor on
+    app.fill("Find", "ark");
+    app.sees("2 places in 2 scenes");
+    app.press_in(SEARCH, "Next");
+    app.act("inSight", json!(["A dog barks."]));
+    app.act("coloured", json!(["found-now", ["ark"]]));
+    app.act("inBox", json!(["Find"]));
+    app.press_in(SEARCH, "Next");
+    app.act("inSight", json!(["The shed is dark."]));
+    app.press_in(SEARCH, "Previous");
+    app.act("inSight", json!(["A dog barks."]));
+    // Closing leaves the cursor at the last one
+    app.key("Escape");
+    app.act("after", json!(["A dog b"]));
+    app.act("coloured", json!(["found-now", []]));
+}
+
+/// A name that is in the script twice more, once as somebody else's.
+fn with_jimmy(app: &App) {
+    app.write("Roof", " Jimmy waves.");
+    app.key("Enter");
+    app.write("Roof", "Jimmy Page waves back.");
+    app.saved(ROOF, |text| text.contains("a-Jimmy Page waves back."));
+}
+
+#[test]
+fn a_name_is_replaced_everywhere() {
+    let app = App::start("replace", COMPUTER);
+    with_jimmy(&app);
+    let files = [SHED, ROOF, JIMMY].map(|file| (file, app.file(file)));
+    app.press("Search");
+    app.fill("Find", "jimmy");
+    app.press("Replace…");
+    app.fill("Replace with", "Gary");
+    app.press("Replace “Jimmy” instead");
+    app.gone("So this stays as it is");
+    assert_eq!(app.value("Find"), "Jimmy");
+    assert_eq!(app.value("Replace with"), "Gary");
+    app.sees("“Gary” is already in the script, in 1 place.");
+    app.fill("Replace with", "Tom");
+    app.gone("is already in the script");
+    app.sees("Characters 2 places in 1 file");
+    app.tick("Jimmy Page waves back.");
+    // Twice, as with a double click, is once
+    app.act("twice", json!(["Replace in 4 places"]));
+    app.sees("“Jimmy” is now “Tom” in 2 places in the script and 2 places in your notes.");
+    app.saved(SHED, |text| text.contains("c-TOM\nd-Where"));
+    app.saved(ROOF, |text| {
+        text.contains("Wind. Tom waves.\n\na-Jimmy Page waves back.")
+    });
+    app.saved(JIMMY, |text| {
+        text.contains("name: \"Tom\"\ndialogue_name: \"TOM\"")
+    });
+    assert_eq!(app.value("Find"), "Tom");
+    app.sees("2 places in 2 scenes");
+    app.press("Undo");
+    for (file, text) in files {
+        app.saved(file, |now| now == text);
+    }
+    app.sees("Not in the script.");
+}
+
+#[test]
+fn words_are_found_and_replaced_on_a_phone() {
+    let app = App::start("search-phone", PHONE);
+    app.press("1. Shed");
+    app.press_in("Scenes", "Search");
+    app.fill("Find", "ark");
+    app.press_in(SEARCH, "A dog barks.");
+    app.act("inSight", json!(["A dog barks."]));
+    app.press_in("Places found", "Next");
+    app.act("inSight", json!(["The shed is dark."]));
+    app.sees("1 of 2");
+    app.press_in("Places found", "1 of 2");
+    app.press("Replace…");
+    app.fill("Find", "Jimmy");
+    app.fill("Replace with", "Tom");
+    app.press_in(SEARCH, "Replace in 3 places");
+    app.saved(SHED, |text| text.contains("c-TOM"));
+    app.press("Undo");
+    app.saved(SHED, |text| text.contains("c-JIMMY"));
+    app.press_in(SEARCH, "Close");
+    app.gone("Find");
+    app.press("1. Shed");
+}

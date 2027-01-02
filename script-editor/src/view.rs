@@ -4,6 +4,7 @@ use dioxus::prelude::*;
 
 use crate::blocks::Kind;
 use crate::files::{Episode, EpisodePlace, UNPLACED};
+use crate::finder::Finder;
 use crate::insight::{Effect, Moment, Place, Speaker, ThreadHere};
 use crate::profiles::Sort;
 use crate::shelf::{Kept, Shelf};
@@ -115,6 +116,7 @@ fn Editor(app: Same) -> Element {
         Scripts {}
         Copies {}
         SceneList {}
+        Finder {}
         Script {}
         Beside {}
         Shelf {}
@@ -324,6 +326,7 @@ fn Bar() -> Element {
     let pages = use_memo(move || app.page_count());
     let kind = use_memo(move || app.at.read().as_ref().map(|at| at.kind));
     let shelf = use_memo(move || app.shelf.read().as_ref().map(|shelf| shelf.topic.clone()));
+    let searching = use_memo(move || app.search.read().is_some());
     let people = matches!(*shelf.read(), Some(Topic::Profiles(_)));
     let ideas = *shelf.read() == Some(Topic::Ideas);
     let (health, status) = health();
@@ -358,6 +361,7 @@ fn Bar() -> Element {
             span { class: "bar-pages", title: "Printed pages, without the title page", "{pages}" }
             button { r#type: "button", class: "bar-pdf", title: "Save a PDF in Downloads and open it (Ctrl+P)", onclick: move |_| app.pdf(), "PDF" }
             button { r#type: "button", class: "bar-pdf", title: "Save copies with an actor's lines highlighted", onclick: move |_| drawer.set(Some(Drawer::Copies)), "Table read" }
+            button { r#type: "button", class: "bar-pdf", title: "Find words, or replace a name everywhere (Ctrl+F)", aria_expanded: searching(), onclick: move |_| if searching() { app.close_search() } else { app.find(None) }, "Search" }
             button { r#type: "button", class: "bar-people", aria_expanded: people, onclick: move |_| app.list(Topic::Profiles(Sort::Character)), "Characters" }
             button { r#type: "button", class: "bar-people", title: "Write anything down and give it a place later", aria_expanded: ideas, onclick: move |_| app.list(Topic::Ideas), "Ideas" }
             span { class: "bar-status", role: "status", "data-state": state, "{status}" }
@@ -371,6 +375,7 @@ fn SceneList() -> Element {
     let app = use_context::<App>();
     let Outline(rows) = use_context();
     let mut drawer = app.drawer;
+    let searching = use_memo(move || app.search.read().is_some());
     let view = app.view.read().clone();
     let film = *app.film.read();
     let groups = by_episode(app, &rows.read());
@@ -382,9 +387,14 @@ fn SceneList() -> Element {
         episode.id != UNPLACED && (film || in_view(&app.episodes.read(), &view, &episode.id))
     };
     rsx! {
-        nav { class: "scenes", "data-open": app.drawer.read().as_ref() == Some(&Drawer::Scenes), aria_label: "Scenes",
+        nav {
+            class: "scenes",
+            "data-behind": searching(),
+            "data-open": app.drawer.read().as_ref() == Some(&Drawer::Scenes),
+            aria_label: "Scenes",
             div { class: "on-phone drawer-top",
                 Title {}
+                button { r#type: "button", onclick: move |_| app.find(None), "Search" }
                 button { r#type: "button", onclick: move |_| app.close_drawer(), "Close" }
             }
             div { class: "on-phone", Episodes {} }
